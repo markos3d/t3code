@@ -76,6 +76,7 @@ import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as MacPermissions from "../permissions/MacPermissions.ts";
 import * as LoopbackTunnel from "../preview/LoopbackTunnel.ts";
+import { makeGuestNavigationHandoff } from "../preview/GuestNavigationHandoff.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as AppleSpeech from "../speech/AppleSpeech.ts";
 
@@ -241,6 +242,8 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(AppleSpeech.AppleSpeech, {}),
           Layer.mock(LoopbackTunnel.LoopbackTunnel, {}),
           Layer.mock(PreviewManager.PreviewManager, {
+            setDetachedPanelHost: () => {},
+            guestNavigation: makeGuestNavigationHandoff(),
             isBrowserPartition: () => {
               throw new Error("unexpected browser partition lookup");
             },

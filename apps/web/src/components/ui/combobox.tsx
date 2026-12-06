@@ -6,6 +6,7 @@ import { cn } from "~/lib/utils";
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { OpenPopupRegistration, PopupActionsProvider, usePopupActionsRef } from "./open-popups";
+import { usePortalContainer } from "~/lib/portalContainer";
 
 const ComboboxContext = React.createContext<{
   chipsRef: React.RefObject<Element | null> | null;
@@ -157,8 +158,9 @@ function ComboboxPopup({
   const { chipsRef, multiple } = React.use(ComboboxContext);
   const anchor = anchorProp ?? (multiple ? chipsRef : undefined);
 
+  const portalContainer = usePortalContainer();
   return (
-    <ComboboxPrimitive.Portal>
+    <ComboboxPrimitive.Portal container={portalContainer}>
       <OpenPopupRegistration />
       <ComboboxPrimitive.Positioner
         align={align}

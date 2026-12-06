@@ -38,7 +38,10 @@ export function BrowserSurfaceSlot(props: {
 
   // The lease lives as long as this element for one tab, so the ref callback owns it.
   const attachSurface = (element: HTMLDivElement) => {
-    let lease = acquireBrowserSurface(tabId, fitSourceContent);
+    // A slot in the detached panel window has the webview drawn in that window.
+    const slotDocument = element.ownerDocument;
+    const slotWindow = slotDocument.defaultView ?? window;
+    let lease = acquireBrowserSurface(tabId, fitSourceContent, slotWindow);
     // The webview lives in a fixed layer outside the slot, so a sheet's stacking context would cover
     // it. Lift it above the sheet, and its overlays with it, since they cannot leave the sheet's context.
     const sheet = element.closest('[data-slot="sheet-viewport"]');
@@ -63,7 +66,7 @@ export function BrowserSurfaceSlot(props: {
       );
       if (presentation.visible && !presented) {
         lease.release();
-        lease = acquireBrowserSurface(tabId, fitSourceContent);
+        lease = acquireBrowserSurface(tabId, fitSourceContent, slotWindow);
         lease.present(
           {
             x: Math.round(rect.x),
@@ -84,14 +87,14 @@ export function BrowserSurfaceSlot(props: {
     const panel = element.closest('[data-preview-panel-mode="inline"]');
     if (panel) observed.push(panel);
     // Sidebar width changes move the slot without changing its size or column offset.
-    observed.push(...document.querySelectorAll('[data-slot="sidebar-gap"]'));
+    observed.push(...slotDocument.querySelectorAll('[data-slot="sidebar-gap"]'));
     const stopObserving = observeResize(observed, update);
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
+    slotWindow.addEventListener("resize", update);
+    slotWindow.addEventListener("scroll", update, true);
     return () => {
       stopObserving();
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
+      slotWindow.removeEventListener("resize", update);
+      slotWindow.removeEventListener("scroll", update, true);
       if (updateRef.current === update) updateRef.current = null;
       lease.release();
     };

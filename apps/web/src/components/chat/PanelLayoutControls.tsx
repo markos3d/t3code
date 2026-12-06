@@ -1,6 +1,8 @@
 import {
   PanelBottomIcon,
   PanelRightIcon,
+  SquareArrowDownLeftIcon,
+  SquareArrowOutUpRightIcon,
   SquareMenuIcon,
   Maximize2Icon,
   Minimize2Icon,
@@ -12,6 +14,7 @@ import { cn } from "~/lib/utils";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
+import { Button } from "../ui/button";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
@@ -200,6 +203,36 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
   );
 });
 
+/** Moves the right panel into its own desktop window, or back into the main window. */
+export const RightPanelDockControl = memo(function RightPanelDockControl({
+  detached,
+  onToggle,
+}: {
+  detached: boolean;
+  onToggle: () => void;
+}) {
+  const gt = useGT();
+  const label = detached ? gt`Dock back to main window` : gt`Undock into separate window`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          className="shrink-0 [-webkit-app-region:no-drag]"
+          onClick={onToggle}
+          aria-label={label}
+          variant="ghost"
+          size="icon-sm"
+          data-right-panel-dock-toggle
+        >
+          {detached ? <SquareArrowDownLeftIcon /> : <SquareArrowOutUpRightIcon />}
+        </Button>
+      }
+      label={label}
+      side="bottom"
+    />
+  );
+});
+
 /** The thread panel toggle on a header whose right side the inline right panel covers. */
 export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
@@ -224,6 +257,7 @@ export function WorkspaceTitlebarControls(props: {
   readonly maximized: boolean;
   readonly onToggleMaximized: () => void;
   readonly maximizeShortcutLabel: string | null;
+  readonly onUndock?: (() => void) | undefined;
   readonly children: ReactNode;
 }) {
   const { rightPanelOpen, maximized } = props;
@@ -263,7 +297,7 @@ export function WorkspaceTitlebarControls(props: {
           aria-hidden={!props.rightPanelOpen}
           // Fading out on close would show it beside the thread details toggle that replaces it.
           className={cn(
-            "flex shrink-0",
+            "flex shrink-0 gap-1",
             props.rightPanelOpen &&
               props.animationsActive &&
               "motion-safe:transition-opacity motion-safe:duration-(--panel-animation-duration) motion-safe:ease-out",
@@ -273,6 +307,9 @@ export function WorkspaceTitlebarControls(props: {
           )}
           inert={!props.rightPanelOpen}
         >
+          {props.onUndock ? (
+            <RightPanelDockControl detached={false} onToggle={props.onUndock} />
+          ) : null}
           <RightPanelMaximizeControl
             maximized={props.maximized}
             onToggle={props.onToggleMaximized}

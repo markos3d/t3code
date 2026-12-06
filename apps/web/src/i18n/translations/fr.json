@@ -23136,5 +23136,10 @@
   "15cf1e5f6faf65ee": "Aucune voix ne correspond.",
   "466fedece1f482ae": "Modèle",
   "b04d07a7e53f477b": "Le modèle OpenRouter qui transcrit votre dictée.",
-  "e7099a2abf7a2773": "tts synthèse vocale parler lecture à voix haute voix lecture Grok OpenRouter ElevenLabs"
+  "e7099a2abf7a2773": "tts synthèse vocale parler lecture à voix haute voix lecture Grok OpenRouter ElevenLabs",
+  "8a025e38cd64c5ea": "Impossible d’ouvrir la fenêtre du panneau",
+  "134a4eb0ea21f460": "Ouvrez un fil pour afficher son panneau ici.",
+  "dd89af0c8a2d6707": "Réancrer dans la fenêtre principale",
+  "bae5e27a70f52b9d": "Réancrer dans la fenêtre principale",
+  "74e0d7fbaf83268e": "Détacher dans une fenêtre séparée"
 }

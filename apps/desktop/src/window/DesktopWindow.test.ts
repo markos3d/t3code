@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { DesktopSnapShotId } from "@t3tools/contracts";
+import { DESKTOP_DETACHED_PANEL_WINDOW_NAME, DesktopSnapShotId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -21,6 +21,7 @@ vi.mock("electron", async (importOriginal) => ({
       setUserAgent: vi.fn(),
     })),
   },
+  webContents: { getAllWebContents: vi.fn(() => []) },
   screen: {
     getAllDisplays: vi.fn(() => [
       {
@@ -50,6 +51,10 @@ import {
   PASSKEY_BRIDGE_ARGUMENT,
   PRIMARY_PASTE_DISABLED_ARGUMENT,
 } from "../preview/GuestProtocol.ts";
+import {
+  type GuestNavigationHandoff,
+  makeGuestNavigationHandoff,
+} from "../preview/GuestNavigationHandoff.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as PreviewPasskeys from "../preview/Passkeys.ts";
 
@@ -100,6 +105,7 @@ function makeFakeBrowserWindow() {
       webContentsListeners.set(eventName, listener);
     }),
     once: vi.fn<(eventName: string, listener: (...args: readonly unknown[]) => void) => void>(),
+    mainFrame: { processId: 1, routingId: 1 },
     openDevTools: vi.fn(),
     reload: vi.fn(),
     reloadIgnoringCache: vi.fn(),
@@ -242,6 +248,7 @@ function layerTest(input: {
   readonly destroyAll?: Effect.Effect<void>;
   readonly onWindowCreate?: Effect.Effect<void>;
   readonly openedExternalUrls?: unknown[];
+  readonly guestNavigation?: GuestNavigationHandoff;
   readonly onCopyText?: (text: string) => Effect.Effect<void>;
   readonly onPopupTemplate?: (input: ElectronMenu.ElectronMenuTemplateInput) => Effect.Effect<void>;
   readonly previewZoomReapplies?: number[];
@@ -280,6 +287,7 @@ function layerTest(input: {
         }
         return { settings: desktopSettings, changed };
       }),
+    setDetachedPanelBounds: () => Effect.die("unexpected detached panel bounds update"),
     setServerExposureMode: () => Effect.die("unexpected server exposure update"),
     setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
     setUpdateChannel: () => Effect.die("unexpected update channel change"),
@@ -369,6 +377,8 @@ function layerTest(input: {
         Layer.mock(PreviewManager.PreviewManager)({
           getBrowserSession: () => Effect.succeed({} as Electron.Session),
           setMainWindow: input.setPreviewMainWindow ?? (() => Effect.void),
+          setDetachedPanelHost: () => {},
+          guestNavigation: input.guestNavigation ?? makeGuestNavigationHandoff(),
           prepareWebview: () => Effect.void,
           isBrowserPartition: (partition) => partition.startsWith("persist:t3code-preview-"),
           getBrowserPartition: () => Effect.succeed("persist:t3code-preview-test"),
@@ -896,11 +906,13 @@ describe("DesktopWindow", () => {
     Effect.gen(function* () {
       const fakeWindow = makeFakeBrowserWindow();
       const openedExternalUrls: unknown[] = [];
+      const guestNavigation = makeGuestNavigationHandoff();
       const layer = layerTest({
         window: fakeWindow.window,
         createCount: yield* Ref.make(0),
         mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
         openedExternalUrls,
+        guestNavigation,
       });
 
       yield* Effect.gen(function* () {
@@ -926,6 +938,65 @@ describe("DesktopWindow", () => {
             url,
           );
         }
+        // Only the detached panel's own blank window may open.
+        assert.deepEqual(
+          openHandler({ url: "about:blank", frameName: "elsewhere" } as Electron.HandlerDetails),
+          { action: "deny" },
+        );
+        const panelRequest = {
+          url: "about:blank",
+          frameName: DESKTOP_DETACHED_PANEL_WINDOW_NAME,
+        } as Electron.HandlerDetails;
+        assert.equal(openHandler(panelRequest).action, "allow");
+
+        // Two tabs on one URL change window: each attaches blank and gets its own history back.
+        const makeGuest = (previousUrl: string) => {
+          const restore = vi.fn((_: { entries: ReadonlyArray<{ url: string }> }) =>
+            Promise.resolve(),
+          );
+          const guest = {
+            isDestroyed: () => false,
+            session: fakeWindow.window.webContents.session,
+            navigationHistory: {
+              getAllEntries: () => [
+                { url: previousUrl, title: "" },
+                { url: "https://example.com/page", title: "" },
+              ],
+              getActiveIndex: () => 1,
+              restore,
+            },
+            on: vi.fn(),
+          };
+          return { guest: guest as unknown as Electron.WebContents, restore };
+        };
+        const moved = ["a", "b"].map((tabId) => {
+          guestNavigation.registered(tabId, makeGuest(`https://example.com/${tabId}`).guest);
+          guestNavigation.hold(tabId);
+          return { tabId, ...makeGuest("about:blank") };
+        });
+        for (const { tabId, guest, restore } of moved.toReversed()) {
+          const attachParams = {
+            partition: "persist:t3code-preview-test",
+            src: "https://example.com/page",
+          };
+          fakeWindow.webContentsListeners.get("will-attach-webview")?.(
+            { preventDefault: () => {} },
+            {},
+            attachParams,
+          );
+          assert.equal(attachParams.src, "");
+          fakeWindow.webContentsListeners.get("did-attach-webview")?.({}, guest);
+          assert.equal(guestNavigation.registered(tabId, guest), "https://example.com/page");
+          assert.equal(restore.mock.lastCall?.[0].entries[0]?.url, `https://example.com/${tabId}`);
+        }
+
+        // A sandboxed preview frame of this window cannot take the panel window.
+        const destroyPopup = vi.fn();
+        fakeWindow.webContentsListeners.get("did-create-window")?.(
+          { webContents: { opener: { processId: 1, routingId: 2 } }, destroy: destroyPopup },
+          panelRequest,
+        );
+        assert.equal(destroyPopup.mock.calls.length, 1);
         yield* Effect.promise(() => Promise.resolve());
 
         assert.deepEqual(openedExternalUrls, ["https://example.com/docs"]);

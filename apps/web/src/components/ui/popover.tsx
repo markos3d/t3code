@@ -4,6 +4,7 @@ import { cn } from "~/lib/utils";
 
 import { renderClosingPositioner } from "./closing-positioner";
 import { OpenPopupRegistration, PopupActionsProvider, usePopupActionsRef } from "./open-popups";
+import { usePortalContainer } from "~/lib/portalContainer";
 
 const PopoverCreateHandle = PopoverPrimitive.createHandle;
 
@@ -70,8 +71,9 @@ function PopoverPopup({
   // Viewport rekeys on close; persistent single-trigger forms need stable containers for drafts and submit
   // guards.
   const Viewport = keepMounted ? "div" : PopoverPrimitive.Viewport;
+  const portalContainer = usePortalContainer();
   return (
-    <PopoverPrimitive.Portal keepMounted={keepMounted}>
+    <PopoverPrimitive.Portal keepMounted={keepMounted} container={portalContainer}>
       {/* A kept-mounted portal stays mounted while closed, so it cannot tell when it is open. */}
       {keepMounted ? null : <OpenPopupRegistration />}
       {touchBackdrop ? (

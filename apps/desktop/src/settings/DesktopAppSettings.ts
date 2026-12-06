@@ -32,6 +32,7 @@ export interface DesktopSettings {
   readonly linuxPasswordStore: LinuxPasswordStorePreference;
   readonly mainWindowBounds: DesktopWindowBounds | null;
   readonly mainWindowMaximized: boolean;
+  readonly detachedPanelBounds: DetachedPanelBounds | null;
   readonly serverExposureMode: DesktopServerExposureMode;
   readonly tailscaleServeEnabled: boolean;
   readonly tailscaleServePort: number;
@@ -63,8 +64,16 @@ export const DesktopWindowBoundsSchema = Schema.Struct({
   height: Schema.Int.check(Schema.isGreaterThanOrEqualTo(MIN_MAIN_WINDOW_SIZE.height)),
 });
 export type DesktopWindowBounds = typeof DesktopWindowBoundsSchema.Type;
+/** `display` is the display the panel was last on: Electron's id and the display's origin then. */
+export type DetachedPanelBounds = DesktopWindowBounds & {
+  readonly display?: { readonly id: number; readonly x: number; readonly y: number };
+};
 export const DEFAULT_MAIN_WINDOW_SIZE = {
   width: 1100,
+  height: 780,
+} as const;
+export const DEFAULT_DETACHED_PANEL_SIZE = {
+  width: 560,
   height: 780,
 } as const;
 
@@ -73,6 +82,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   linuxPasswordStore: DEFAULT_LINUX_PASSWORD_STORE,
   mainWindowBounds: null,
   mainWindowMaximized: false,
+  detachedPanelBounds: null,
   serverExposureMode: "local-only",
   tailscaleServeEnabled: false,
   tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
@@ -100,6 +110,16 @@ const DesktopSettingsDocument = Schema.Struct({
   linuxPasswordStore: optionalReadableKey(Schema.Unknown),
   mainWindowBounds: optionalReadableKey(Schema.NullOr(DesktopWindowBoundsDocument)),
   mainWindowMaximized: optionalReadableKey(Schema.Boolean),
+  detachedPanelBounds: optionalReadableKey(
+    Schema.NullOr(
+      Schema.Struct({
+        ...DesktopWindowBoundsDocument.fields,
+        display: Schema.optionalKey(
+          Schema.Struct({ id: Schema.Number, x: Schema.Number, y: Schema.Number }),
+        ),
+      }),
+    ),
+  ),
   serverExposureMode: optionalReadableKey(DesktopServerExposureModeSchema),
   tailscaleServeEnabled: optionalReadableKey(Schema.Boolean),
   tailscaleServePort: optionalReadableKey(Schema.Number),
@@ -160,6 +180,9 @@ export class DesktopAppSettings extends Context.Service<
       bounds: DesktopWindowBounds,
       isMaximized: boolean,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setDetachedPanelBounds: (
+      bounds: DetachedPanelBounds,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setServerExposureMode: (
       mode: DesktopServerExposureMode,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
@@ -208,6 +231,17 @@ export function normalizeMainWindowBounds(value: unknown): DesktopWindowBounds |
   return Option.getOrNull(decodeDesktopWindowBounds(value));
 }
 
+function normalizeDetachedPanelBounds(value: unknown): DetachedPanelBounds | null {
+  const bounds = normalizeMainWindowBounds(value);
+  if (bounds === null) return null;
+  const display = (value as { readonly display?: Record<string, unknown> | null }).display;
+  if (typeof display !== "object" || display === null) return bounds;
+  const { id, x, y } = display;
+  return Number.isFinite(id) && Number.isFinite(x) && Number.isFinite(y)
+    ? { ...bounds, display: { id: id as number, x: x as number, y: y as number } }
+    : bounds;
+}
+
 function normalizeDesktopSettingsDocument(
   parsed: DesktopSettingsDocument,
   appVersion: string,
@@ -229,6 +263,7 @@ function normalizeDesktopSettingsDocument(
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
+    detachedPanelBounds: normalizeDetachedPanelBounds(parsed.detachedPanelBounds),
     serverExposureMode:
       parsed.serverExposureMode === "network-accessible" ? "network-accessible" : "local-only",
     tailscaleServeEnabled: parsed.tailscaleServeEnabled === true,
@@ -261,6 +296,9 @@ function toDesktopSettingsDocument(
   }
   if (settings.mainWindowMaximized) {
     document.mainWindowMaximized = true;
+  }
+  if (settings.detachedPanelBounds !== null) {
+    document.detachedPanelBounds = settings.detachedPanelBounds;
   }
   if (settings.serverExposureMode !== defaults.serverExposureMode) {
     document.serverExposureMode = settings.serverExposureMode;
@@ -316,6 +354,19 @@ function setMainWindowBounds(
         mainWindowBounds: bounds,
         mainWindowMaximized: isMaximized,
       };
+}
+
+function setDetachedPanelBounds(
+  settings: DesktopSettings,
+  bounds: DetachedPanelBounds,
+): DesktopSettings {
+  return settings.detachedPanelBounds !== null &&
+    desktopWindowBoundsEquivalence(settings.detachedPanelBounds, bounds) &&
+    settings.detachedPanelBounds.display?.id === bounds.display?.id &&
+    settings.detachedPanelBounds.display?.x === bounds.display?.x &&
+    settings.detachedPanelBounds.display?.y === bounds.display?.y
+    ? settings
+    : { ...settings, detachedPanelBounds: bounds };
 }
 
 function setTailscaleServe(
@@ -562,6 +613,13 @@ export const make = Effect.gen(function* () {
         return yield* persist((settings) => setMainWindowBounds(settings, bounds, isMaximized));
       },
     ),
+    setDetachedPanelBounds: Effect.fn("desktop.settings.setDetachedPanelBounds")(
+      function* (bounds) {
+        yield* Effect.annotateCurrentSpan(bounds);
+
+        return yield* persist((settings) => setDetachedPanelBounds(settings, bounds));
+      },
+    ),
     setServerExposureMode: Effect.fn("desktop.settings.setServerExposureMode")(function* (mode) {
       yield* Effect.annotateCurrentSpan({ mode });
 
@@ -633,6 +691,11 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         setMainWindowBounds: Effect.fn("DesktopAppSettings.setMainWindowBounds")(
           function (bounds, isMaximized) {
             return update((settings) => setMainWindowBounds(settings, bounds, isMaximized));
+          },
+        ),
+        setDetachedPanelBounds: Effect.fn("DesktopAppSettings.setDetachedPanelBounds")(
+          function (bounds) {
+            return update((settings) => setDetachedPanelBounds(settings, bounds));
           },
         ),
         setServerExposureMode: Effect.fn("DesktopAppSettings.setServerExposureMode")(

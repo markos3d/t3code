@@ -51,6 +51,7 @@ import { msg } from "gt-i18n";
 import * as MacPermissions from "../../permissions/MacPermissions.ts";
 import { safariPermissionCheck } from "../../preview/BrowserImport/SafariPermission.ts";
 import { m } from "../../i18n/messages.ts";
+import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
@@ -561,6 +562,16 @@ const htmlFullscreenState = (window: Electron.BrowserWindow) => {
   htmlFullscreenStates.set(window, state);
   return state;
 };
+
+export const closeDetachedPanel = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.CLOSE_DETACHED_PANEL_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.closeDetachedPanel")(function* () {
+    const desktopWindow = yield* DesktopWindow.DesktopWindow;
+    yield* desktopWindow.closeDetachedPanel;
+  }),
+});
 
 // The main window keeps HTML fullscreen inside itself so preview guests stay in their webview,
 // so the app's own fullscreen elements, such as chat videos, take the screen here.

@@ -1,7 +1,9 @@
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { useEffect, useEffectEvent } from "react";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { focusedDocument, useDetachedRightPanelStore } from "../../detachedRightPanelStore";
 import { resolveChatShortcutCommand, type ShortcutMatchContext } from "../../keybindings";
+import { eventTargetElement } from "../../lib/editableFocus";
 import { isTerminalCloseConfirmPending } from "../../lib/terminalCloseConfirm";
 import {
   preventRepeatedTerminalCloseShortcut,
@@ -53,8 +55,9 @@ function isInsidePortalledPopup(target: Element): boolean {
   return isInsideComposerFloatingLayer(target) || target.closest(PORTALLED_POPUP) !== null;
 }
 
-function trackPopupOwner(target: EventTarget | null) {
-  if (!(target instanceof Element) || target.hasAttribute("data-base-ui-focus-guard")) return;
+function trackPopupOwner(eventTarget: EventTarget | null) {
+  const target = eventTargetElement(eventTarget);
+  if (target === null || target.hasAttribute("data-base-ui-focus-guard")) return;
   const pane = target.closest("[data-side-chat-pane]");
   if (pane === null && isInsidePortalledPopup(target)) return;
   popupOwner = pane && embeddedPanes.has(pane) ? pane : null;
@@ -71,15 +74,17 @@ export function isSideChatShortcutTarget(target: EventTarget | null): boolean {
  * Whether a side chat's key was pressed in its pane or a composer popup. Its other popups,
  * such as a message menu, keep their keys: neither chat acts on them.
  */
-export function isSideChatCommandTarget(target: EventTarget | null): boolean {
+export function isSideChatCommandTarget(eventTarget: EventTarget | null): boolean {
+  const target = eventTargetElement(eventTarget);
   return (
-    target instanceof Element &&
+    target !== null &&
     (target.closest("[data-side-chat-pane]") !== null || isInsideComposerFloatingLayer(target))
   );
 }
 
-function sideChatOwnerFor(target: EventTarget | null): Element | null {
-  if (!(target instanceof Element)) return null;
+function sideChatOwnerFor(eventTarget: EventTarget | null): Element | null {
+  const target = eventTargetElement(eventTarget);
+  if (target === null) return null;
   const pane = target.closest("[data-side-chat-pane]");
   if (pane) return pane;
   return isInsidePortalledPopup(target) &&
@@ -121,8 +126,12 @@ interface ChatShortcutsInput {
 export function useChatShortcuts(input: ChatShortcutsInput) {
   const embedded = input.embedded === true;
   const composerElement = embedded ? (input.composerElement ?? null) : null;
-  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]")) {
+  // The detached right panel window takes its own keys; the chat's shortcuts apply there too.
+  const panelWindow = useDetachedRightPanelStore(
+    (state) => state.windowRoot?.ownerDocument.defaultView ?? null,
+  );
+  const handleShortcut = useEffectEvent((event: KeyboardEvent, inPanelWindow = false) => {
+    if (eventTargetElement(event.target)?.closest("[data-keybinding-capture]")) {
       return;
     }
     const { keybindings } = input;
@@ -143,6 +152,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
 
     if (
       !inSideChatPane &&
+      !inPanelWindow &&
       !shortcutContext.terminalFocus &&
       !shortcutContext.modelPickerOpen &&
       shouldTypeToFocusComposer(event) &&
@@ -163,12 +173,13 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       command === "rightPanel.toggle" ||
       command === "rightPanel.toggleMaximized" ||
       command === "terminal.toggle";
-    if (isBlockedByOpenLayer && document.querySelector(OPEN_LAYER) !== null) return;
+    const layerDocument = focusedDocument();
+    if (isBlockedByOpenLayer && layerDocument.querySelector(OPEN_LAYER) !== null) return;
     // Escape dismisses any open layer, the narrow right panel sheet included, before it stops.
     if (
       command === "thread.stop" &&
       event.key === "Escape" &&
-      document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
+      layerDocument.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
     )
       return;
     const run =
@@ -233,30 +244,35 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       ? pane
       : window;
     if (!target) return;
+    // A side chat in the detached panel window gets its keys and popups in that window.
+    const paneWindow = pane?.ownerDocument.defaultView ?? window;
     if (pane) {
       if (embeddedPanes.size === 0) {
-        window.addEventListener("focusin", onPopupOwnerEvent, true);
-        window.addEventListener("pointerdown", onPopupOwnerEvent, true);
+        paneWindow.addEventListener("focusin", onPopupOwnerEvent, true);
+        paneWindow.addEventListener("pointerdown", onPopupOwnerEvent, true);
       }
       embeddedPanes.add(pane);
-      trackPopupOwner(document.activeElement);
+      trackPopupOwner(pane.ownerDocument.activeElement);
     }
     const onKeyDownCapture = (event: KeyboardEvent) =>
       pane ? handleSideChatShortcut(event, pane) : handleShortcut(event);
+    const onPanelKeyDownCapture = (event: KeyboardEvent) => handleShortcut(event, true);
     const onKeyDown = (event: KeyboardEvent) => dismissFind(event);
-    window.addEventListener("keydown", onKeyDownCapture, true);
+    paneWindow.addEventListener("keydown", onKeyDownCapture, true);
+    if (!pane) panelWindow?.addEventListener("keydown", onPanelKeyDownCapture, true);
     target.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("keydown", onKeyDownCapture, true);
+      paneWindow.removeEventListener("keydown", onKeyDownCapture, true);
+      panelWindow?.removeEventListener("keydown", onPanelKeyDownCapture, true);
       target.removeEventListener("keydown", onKeyDown);
       if (pane) {
         embeddedPanes.delete(pane);
         if (popupOwner === pane) popupOwner = null;
         if (embeddedPanes.size === 0) {
-          window.removeEventListener("focusin", onPopupOwnerEvent, true);
-          window.removeEventListener("pointerdown", onPopupOwnerEvent, true);
+          paneWindow.removeEventListener("focusin", onPopupOwnerEvent, true);
+          paneWindow.removeEventListener("pointerdown", onPopupOwnerEvent, true);
         }
       }
     };
-  }, [composerElement, embedded]);
+  }, [composerElement, embedded, panelWindow]);
 }

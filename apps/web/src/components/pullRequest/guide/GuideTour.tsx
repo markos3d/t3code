@@ -3,7 +3,7 @@ import { T, Var } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { createPullRequestDiffFileContentsLoader } from "~/lib/diffFileContents";
-import { isEditableFocused } from "~/lib/editableFocus";
+import { eventTargetElement, isEditableFocused } from "~/lib/editableFocus";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -72,7 +72,7 @@ export function GuideTour({
   const scrollRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLElement>(null);
   const goTo = (next: number) => {
-    const focused = document.activeElement;
+    const focused = scrollRef.current?.ownerDocument.activeElement ?? null;
     if (scrollRef.current?.contains(focused) && !railRef.current?.contains(focused)) {
       // Keeps focus off the unmounting stop; it is not navigation, so no workspace ring.
       scrollRef.current.focus({ preventScroll: true, focusVisible: false });
@@ -94,11 +94,9 @@ export function GuideTour({
     if (key !== "j" && key !== "k") return;
     if (isEditableFocused(event.target) || isInSideChatPane(event.target)) return;
     const floatingLayer =
-      event.target instanceof Element
-        ? event.target.closest(
-            '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
-          )
-        : null;
+      eventTargetElement(event.target)?.closest(
+        '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
+      ) ?? null;
     if (floatingLayer !== null && !floatingLayer.contains(scrollRef.current)) return;
     event.preventDefault();
     step(key === "j" ? 1 : -1);
@@ -107,8 +105,10 @@ export function GuideTour({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => stepFromKey(event);
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    // The detached right panel window has its own document.
+    const ownerDocument = scrollRef.current?.ownerDocument ?? document;
+    ownerDocument.addEventListener("keydown", onKeyDown);
+    return () => ownerDocument.removeEventListener("keydown", onKeyDown);
   }, [active]);
 
   return (

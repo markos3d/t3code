@@ -50,6 +50,16 @@ import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
+import {
+  attachDetachedPanelWindow,
+  detachedPanelWindowOptions,
+  isDetachedPanelWindowRequest,
+} from "./DetachedPanelWindow.ts";
+import {
+  type DisplayBounds,
+  normalBoundsOnWindowDisplay,
+  windowFitsWithinDisplay,
+} from "./DisplayBounds.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
 import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 
@@ -141,6 +151,8 @@ export class DesktopWindow extends Context.Service<
     readonly handleBackendReady: (httpBaseUrl: URL) => Effect.Effect<void, DesktopWindowError>;
     readonly handleBackendNotReady: Effect.Effect<void>;
     readonly flushMainWindowBounds: Effect.Effect<void>;
+    /** Closes the detached right panel window as its own close button does. */
+    readonly closeDetachedPanel: Effect.Effect<void>;
     readonly prepareCaptureReveal: Effect.Effect<void>;
     readonly dispatchMenuAction: (
       action: string,
@@ -175,71 +187,11 @@ function getInitialWindowBackgroundColor(shouldUseDarkColors: boolean): string {
   return shouldUseDarkColors ? "#000000" : "#ffffff";
 }
 
-type DisplayBounds = Pick<Electron.Rectangle, "x" | "y" | "width" | "height">;
-
-// A window snapped to a display edge can be reported 1px past that edge.
-const SAVED_BOUNDS_EDGE_TOLERANCE_PX = 1;
-
-function windowFitsWithinDisplay(
-  windowBounds: DesktopAppSettings.DesktopWindowBounds,
-  displayBounds: DisplayBounds,
-): boolean {
-  const tolerance = SAVED_BOUNDS_EDGE_TOLERANCE_PX;
-  return (
-    windowBounds.x >= displayBounds.x - tolerance &&
-    windowBounds.y >= displayBounds.y - tolerance &&
-    windowBounds.x + windowBounds.width <= displayBounds.x + displayBounds.width + tolerance &&
-    windowBounds.y + windowBounds.height <= displayBounds.y + displayBounds.height + tolerance
-  );
-}
-
-function overlapArea(left: DisplayBounds, right: DisplayBounds): number {
-  const width = Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x);
-  const height = Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y);
-  return width > 0 && height > 0 ? width * height : 0;
-}
-
-function displayMatching(
-  bounds: DisplayBounds,
-  displays: readonly DisplayBounds[],
-): DisplayBounds | undefined {
-  let match: DisplayBounds | undefined;
-  let matchArea = 0;
-  for (const display of displays) {
-    const area = overlapArea(bounds, display);
-    if (area > matchArea) {
-      match = display;
-      matchArea = area;
-    }
-  }
-  return match;
-}
-
-// Normal bounds of a maximized window can sit on, or straddle into, another display than the window.
-function normalBoundsOnWindowDisplay(
-  normalBounds: DisplayBounds,
-  windowBounds: DisplayBounds,
-  displays: readonly DisplayBounds[],
-): DisplayBounds {
-  const target = displayMatching(windowBounds, displays);
-  if (target === undefined || windowFitsWithinDisplay(normalBounds, target)) {
-    return normalBounds;
-  }
-  const source = displayMatching(normalBounds, displays) ?? target;
-  const width = Math.min(normalBounds.width, target.width);
-  const height = Math.min(normalBounds.height, target.height);
-  const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
-  return {
-    x: clamp(target.x + normalBounds.x - source.x, target.x, target.x + target.width - width),
-    y: clamp(target.y + normalBounds.y - source.y, target.y, target.y + target.height - height),
-    width,
-    height,
-  };
-}
-
 function readDisplayBoundsOrEmpty(): readonly DisplayBounds[] {
   try {
-    return Electron.screen.getAllDisplays().map((display) => display.bounds);
+    return Electron.screen
+      .getAllDisplays()
+      .map((display) => ({ ...display.bounds, id: display.id }));
   } catch {
     return [];
   }
@@ -422,6 +374,7 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => pendingMainReveals.get(window) ?? electronWindow.reveal(window)),
   );
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
+  let detachedPanelWindow: Electron.BrowserWindow | null = null;
   let remoteRequestHeaderOwner: Electron.BrowserWindow | null = null;
 
   const dismissConnectingSplash = Effect.gen(function* () {
@@ -452,6 +405,10 @@ export const make = Effect.gen(function* () {
       direction === "reset" ? 0 : webContents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5),
     );
     if (environment.platform === "darwin") syncMacosWindowButtons(window);
+    // The detached right panel is part of the app page, so it follows the app zoom.
+    if (detachedPanelWindow !== null && !detachedPanelWindow.isDestroyed()) {
+      detachedPanelWindow.webContents.setZoomLevel(webContents.getZoomLevel());
+    }
     // App zoom propagates to guests; restore each preview's own zoom.
     yield* previewManager.reapplyZoom();
   });
@@ -627,45 +584,26 @@ export const make = Effect.gen(function* () {
         fiber === undefined ? Effect.void : Fiber.join(fiber).pipe(Effect.asVoid),
       ),
     );
-    flushMainWindowBounds = flushBoundsPersist;
+    let flushDetachedPanelBounds: (() => void) | undefined;
+    let pendingDetachedPanelPersist: Fiber.Fiber<void, never> | undefined;
+    // Quitting destroys the detached panel window with this one, so its bounds flush here too.
+    flushMainWindowBounds = flushBoundsPersist.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          flushDetachedPanelBounds?.();
+          return pendingDetachedPanelPersist;
+        }),
+      ),
+      Effect.flatMap((fiber) =>
+        fiber === undefined ? Effect.void : Fiber.join(fiber).pipe(Effect.asVoid),
+      ),
+    );
 
     yield* previewManager.setMainWindow(window);
     if (yield* Ref.get(desktopState.quitting)) {
       yield* electronWindow.destroyAll;
       return Option.none();
     }
-    window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
-      if (
-        typeof params.partition !== "string" ||
-        !previewManager.isBrowserPartition(params.partition)
-      ) {
-        event.preventDefault();
-        return;
-      }
-      // The guest always runs the app's own preload, whatever the element asked for.
-      webPreferences.preload = environment.previewPickPreloadPath;
-      webPreferences.sandbox = true;
-      webPreferences.nodeIntegration = false;
-      webPreferences.nodeIntegrationInSubFrames = false;
-      webPreferences.contextIsolation = true;
-      webPreferences.disableHtmlFullscreenWindowResize = true;
-      // Default mode keys zoom by host across the partition and resets it to app zoom on every
-      // cross-document commit; isolated keeps each tab's zoom on its own frame across navigations.
-      webPreferences.zoomMode = "isolated";
-      if (previewPasskeys.bridgeEnabled) {
-        webPreferences.additionalArguments = [
-          ...(webPreferences.additionalArguments ?? []),
-          PASSKEY_BRIDGE_ARGUMENT,
-        ];
-      }
-      if (!primaryPaste.enabled) {
-        webPreferences.additionalArguments = [
-          ...(webPreferences.additionalArguments ?? []),
-          PRIMARY_PASTE_DISABLED_ARGUMENT,
-        ];
-      }
-    });
-
     const contextMenuContents = new WeakSet<Electron.WebContents>();
     const installContextMenu = (
       ownerWindow: Electron.BrowserWindow,
@@ -786,18 +724,135 @@ export const make = Effect.gen(function* () {
       });
     };
     installContextMenu(window, window.webContents);
-    window.webContents.on("did-attach-webview", (_event, contents) => {
-      installContextMenu(window, contents, true);
-      void runPromise(previewManager.prepareWebview(contents));
-    });
+    // The main window and the detached right panel window embed browser guests under one policy.
+    const installWebviewHost = (hostWindow: Electron.BrowserWindow) => {
+      let restoreNavigation: ((guest: Electron.WebContents) => void) | undefined;
+      hostWindow.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+        if (
+          typeof params.partition !== "string" ||
+          !previewManager.isBrowserPartition(params.partition)
+        ) {
+          event.preventDefault();
+          return;
+        }
+        // The guest always runs the app's own preload, whatever the element asked for.
+        webPreferences.preload = environment.previewPickPreloadPath;
+        webPreferences.sandbox = true;
+        webPreferences.nodeIntegration = false;
+        webPreferences.nodeIntegrationInSubFrames = false;
+        webPreferences.contextIsolation = true;
+        webPreferences.disableHtmlFullscreenWindowResize = true;
+        // Default mode keys zoom by host across the partition and resets it to app zoom on every
+        // cross-document commit; isolated keeps each tab's zoom on its own frame across navigations.
+        webPreferences.zoomMode = "isolated";
+        if (previewPasskeys.bridgeEnabled) {
+          webPreferences.additionalArguments = [
+            ...(webPreferences.additionalArguments ?? []),
+            PASSKEY_BRIDGE_ARGUMENT,
+          ];
+        }
+        if (!primaryPaste.enabled) {
+          webPreferences.additionalArguments = [
+            ...(webPreferences.additionalArguments ?? []),
+            PRIMARY_PASTE_DISABLED_ARGUMENT,
+          ];
+        }
+        const restore =
+          params.src === undefined ? undefined : previewManager.guestNavigation.claim(params.src);
+        if (restore !== undefined) {
+          // History restores only into a guest that has loaded nothing.
+          params.src = "";
+          restoreNavigation = restore;
+        }
+      });
+      hostWindow.webContents.on("did-attach-webview", (_event, contents) => {
+        installContextMenu(hostWindow, contents, true);
+        void runPromise(previewManager.prepareWebview(contents));
+        restoreNavigation?.(contents);
+        restoreNavigation = undefined;
+      });
+    };
+    installWebviewHost(window);
 
+    let detachedPanelBounds = persistedSettings.detachedPanelBounds;
+    const isWebUrl = (url: string) => Option.isSome(ElectronShell.parseWebExternalUrl(url));
+    const openExternalUrl = (url: string) => void runPromise(electronShell.openExternal(url));
     // Popups from every frame in this window arrive here without a caller, so only web links
-    // pass. The app opens editors and other applications over IPC.
-    window.webContents.setWindowOpenHandler(({ url }) => {
-      if (Option.isSome(ElectronShell.parseWebExternalUrl(url))) {
-        void runPromise(electronShell.openExternal(url));
+    // pass. The app opens editors and other applications over IPC. The one exception is the
+    // blank window the renderer draws the detached right panel into.
+    window.webContents.setWindowOpenHandler((details) => {
+      if (isDetachedPanelWindowRequest(details)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: detachedPanelWindowOptions({
+            persistedBounds: detachedPanelBounds,
+            displays: readDisplayBoundsOrEmpty(),
+            // syncAppearance repaints it on later theme changes, like every other window.
+            backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
+            title: environment.displayName,
+            ...("icon" in iconOption ? { icon: iconOption.icon } : {}),
+          }),
+        };
       }
+      if (isWebUrl(details.url)) openExternalUrl(details.url);
       return { action: "deny" };
+    });
+    window.webContents.on("did-create-window", (popup, details) => {
+      if (!isDetachedPanelWindowRequest(details)) return;
+      // Sandboxed preview frames in this window can open popups too; only the app owns the panel.
+      const opener = popup.webContents.opener;
+      const appFrame = window.webContents.mainFrame;
+      if (opener?.processId !== appFrame.processId || opener.routingId !== appFrame.routingId) {
+        popup.destroy();
+        return;
+      }
+      // A renderer that lost its handle (a crash reload) cannot draw into the old window.
+      if (detachedPanelWindow !== null && !detachedPanelWindow.isDestroyed()) {
+        detachedPanelWindow.destroy();
+      }
+      detachedPanelWindow = popup;
+      popup.webContents.setZoomLevel(window.webContents.getZoomLevel());
+      popup.webContents.on("zoom-changed", (_event, direction) => {
+        if (!window.isDestroyed()) runFork(zoomWindow(window, direction));
+      });
+      previewManager.setDetachedPanelHost(popup.webContents);
+      installWebviewHost(popup);
+      // Closing docks the panel: its pages are still alive here and reopen in the main window.
+      // A window the renderer closes itself skips this event, so the app docks over IPC.
+      popup.on("close", () => previewManager.guestNavigation.holdHost(popup.webContents));
+      popup.once("closed", () => {
+        if (detachedPanelWindow !== popup) return;
+        detachedPanelWindow = null;
+        flushDetachedPanelBounds = undefined;
+        previewManager.setDetachedPanelHost(null);
+      });
+      flushDetachedPanelBounds = attachDetachedPanelWindow(popup, {
+        owner: window,
+        isWebUrl,
+        openExternalUrl,
+        readDisplays: readDisplayBoundsOrEmpty,
+        debounce: (task) => {
+          const fiber = runFork(
+            Effect.sleep(MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS).pipe(
+              Effect.andThen(Effect.sync(task)),
+            ),
+          );
+          return () => void runFork(Fiber.interrupt(fiber));
+        },
+        persistBounds: (bounds) => {
+          detachedPanelBounds = bounds;
+          pendingDetachedPanelPersist = runFork(
+            desktopSettings.setDetachedPanelBounds(bounds).pipe(
+              Effect.asVoid,
+              Effect.catch((error) =>
+                logWindowWarning("failed to persist detached panel bounds", {
+                  message: error.message,
+                }),
+              ),
+            ),
+          );
+        },
+      }).flushBounds;
     });
     // Chromium asks this before handing a navigation to an OS protocol handler, and grants it
     // when nothing answers. External links are opened through ElectronShell only.
@@ -1061,7 +1116,7 @@ export const make = Effect.gen(function* () {
         return;
       firstRevealComplete = true;
       pendingMainReveals.delete(window);
-      window.webContents.setBackgroundThrottling(true);
+      window.webContents.setBackgroundThrottling(detachedPanelWindow === null);
       if (persistedSettings.mainWindowMaximized) window.maximize();
       yield* electronWindow.reveal(window);
       yield* dismissConnectingSplash;
@@ -1285,6 +1340,11 @@ export const make = Effect.gen(function* () {
     handleBackendNotReady: Ref.set(backendReadyRef, false).pipe(
       Effect.withSpan("desktop.window.handleBackendNotReady"),
     ),
+    closeDetachedPanel: Effect.sync(() => {
+      if (detachedPanelWindow !== null && !detachedPanelWindow.isDestroyed()) {
+        detachedPanelWindow.close();
+      }
+    }),
     flushMainWindowBounds: Effect.suspend(() => flushMainWindowBounds).pipe(
       Effect.withSpan("desktop.window.flushMainWindowBounds"),
     ),

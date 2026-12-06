@@ -208,10 +208,12 @@ export function useBrowserViewportResize(options: {
       latest = { width, height };
       setDragViewport({ sourceKey: sourceViewportKey, width, height, direction });
     };
+    // The handles follow the webview into the detached panel window.
+    const view = target.ownerDocument.defaultView ?? window;
     function cleanup() {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", cancel);
+      view.removeEventListener("pointermove", move);
+      view.removeEventListener("pointerup", finish);
+      view.removeEventListener("pointercancel", cancel);
       dragCleanupRef.current = null;
       try {
         target.releasePointerCapture(pointerId);
@@ -239,9 +241,9 @@ export function useBrowserViewportResize(options: {
       clearDrag();
     }
     dragCleanupRef.current = cleanup;
-    window.addEventListener("pointermove", move, { passive: false });
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", cancel);
+    view.addEventListener("pointermove", move, { passive: false });
+    view.addEventListener("pointerup", finish);
+    view.addEventListener("pointercancel", cancel);
   };
 
   return {

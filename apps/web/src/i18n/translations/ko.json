@@ -21848,5 +21848,10 @@
   "15cf1e5f6faf65ee": "일치하는 음성이 없습니다.",
   "466fedece1f482ae": "모델",
   "b04d07a7e53f477b": "받아쓰기를 전사하는 OpenRouter 모델입니다.",
-  "e7099a2abf7a2773": "tts 텍스트 음성 변환 소리 내어 읽기 음성 재생 Grok OpenRouter ElevenLabs"
+  "e7099a2abf7a2773": "tts 텍스트 음성 변환 소리 내어 읽기 음성 재생 Grok OpenRouter ElevenLabs",
+  "8a025e38cd64c5ea": "패널 창을 열 수 없습니다",
+  "134a4eb0ea21f460": "스레드를 열면 해당 패널이 여기에 표시됩니다.",
+  "dd89af0c8a2d6707": "기본 창에 다시 도킹",
+  "bae5e27a70f52b9d": "기본 창에 다시 도킹",
+  "74e0d7fbaf83268e": "별도 창으로 분리"
 }

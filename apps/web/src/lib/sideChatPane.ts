@@ -14,12 +14,13 @@ import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import type { useNavigate } from "@tanstack/react-router";
 
 import { getClientSettings } from "../hooks/useSettings";
+import { eventTargetElement } from "./editableFocus";
 import { linkedThreadRouteParams } from "../linkedThreadSurface";
 import { rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
 
 /** Whether an event started in the side chat pane (`data-side-chat-pane`), which the main chat ignores. */
 export function isInSideChatPane(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest("[data-side-chat-pane]") !== null;
+  return eventTargetElement(target)?.closest("[data-side-chat-pane]") != null;
 }
 
 /**

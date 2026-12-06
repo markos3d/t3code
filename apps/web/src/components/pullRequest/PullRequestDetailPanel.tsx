@@ -59,6 +59,8 @@ import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
+import { usePortalContainer } from "~/lib/portalContainer";
+import { isInsideKeybindingCapture } from "~/shortcuts/dispatcher";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
@@ -695,7 +697,7 @@ export function PullRequestDetailPanel({
       backgroundThread ||
       event.defaultPrevented ||
       isCommandPaletteOpen() ||
-      (event.target instanceof Element && event.target.closest("[data-keybinding-capture]"))
+      isInsideKeybindingCapture(event.target)
     )
       return;
     const command = resolveShortcutCommand(event, keybindings, {
@@ -719,13 +721,15 @@ export function PullRequestDetailPanel({
         ),
       );
   });
+  // The detached right panel window gets its own key events.
+  const panelWindow = usePortalContainer()?.ownerDocument.defaultView ?? window;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown capture listener for the copy-number shortcut
   useEffect(() => {
     if (!shortcutsEnabled || backgroundThread) return;
     const onKeyDown = (event: KeyboardEvent) => copyFromShortcut(event);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [backgroundThread, shortcutsEnabled]);
+    panelWindow.addEventListener("keydown", onKeyDown, true);
+    return () => panelWindow.removeEventListener("keydown", onKeyDown, true);
+  }, [backgroundThread, shortcutsEnabled, panelWindow]);
   const autoMergeKey = `${pullRequestKey}:${detail?.autoMergeMethod ?? ""}`;
   const [seenAutoMergeKey, setSeenAutoMergeKey] = useState<string | null>(null);
   if (seenAutoMergeKey !== autoMergeKey) {

@@ -22739,5 +22739,10 @@
   "15cf1e5f6faf65ee": "No voice matches.",
   "466fedece1f482ae": "Model",
   "b04d07a7e53f477b": "The OpenRouter model that transcribes your dictation.",
-  "e7099a2abf7a2773": "tts text to speech speak read aloud Grok OpenRouter ElevenLabs voice playback"
+  "e7099a2abf7a2773": "tts text to speech speak read aloud Grok OpenRouter ElevenLabs voice playback",
+  "8a025e38cd64c5ea": "Could not open the panel window",
+  "134a4eb0ea21f460": "Open a thread to show its panel here.",
+  "dd89af0c8a2d6707": "Dock back to main window",
+  "bae5e27a70f52b9d": "Dock back to main window",
+  "74e0d7fbaf83268e": "Undock into separate window"
 }

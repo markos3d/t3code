@@ -73,6 +73,10 @@ import {
   PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL,
 } from "../ipc/channels.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
+import {
+  type GuestNavigationHandoff,
+  makeGuestNavigationHandoff,
+} from "./GuestNavigationHandoff.ts";
 import { flattenBitmapOntoWhite } from "./flattenOntoWhite.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
 import * as BrowserSession from "./BrowserSession.ts";
@@ -659,6 +663,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const displayMediaHandlerSessions = new WeakSet<Session>();
   let frameCaptureWindowOpen = true;
   let currentMainWindow: BrowserWindow | undefined;
+  // The detached right panel window embeds guests too; the app that drives them stays in the main window.
+  let detachedPanelHost: Electron.WebContents | null = null;
+  // False while a frame capture runs; docking the panel must not throttle the window then.
+  let frameCaptureThrottling = true;
+  const guestNavigation = makeGuestNavigationHandoff();
+  const appWebContents = (host: Electron.WebContents): Electron.WebContents =>
+    host === detachedPanelHost && currentMainWindow && !currentMainWindow.isDestroyed()
+      ? currentMainWindow.webContents
+      : host;
   let mainWindowCleanupFiber: Fiber.Fiber<void, never> | undefined;
   const tabLifecycleLocks = new Map<
     string,
@@ -752,11 +765,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     enabled: boolean,
   ) {
     if (window.isDestroyed()) return;
+    // The app page also draws the detached panel window, which stays visible when this one hides.
     yield* attempt({ operation: "frameCapture.setBackgroundThrottling" }, () =>
-      window.webContents.setBackgroundThrottling(enabled),
+      window.webContents.setBackgroundThrottling(enabled && detachedPanelHost === null),
     );
   });
   const setFrameCaptureBackgroundThrottling = Effect.fnUntraced(function* (enabled: boolean) {
+    frameCaptureThrottling = enabled;
     const mainWindow = yield* Ref.get(mainWindowRef);
     if (Option.isNone(mainWindow)) return;
     yield* setWindowBackgroundThrottling(mainWindow.value, enabled);
@@ -1673,7 +1688,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             // DOM focus in the renderer cannot by itself release the guest's native keyboard focus.
             host.focus();
           }
-          host.send(MENU_ACTION_CHANNEL, forwarded.command);
+          appWebContents(host).send(MENU_ACTION_CHANNEL, forwarded.command);
         }
         return;
       }
@@ -1694,7 +1709,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (Option.isNone(keys)) return;
       const forwarded = findForwardedShortcut(keys.value);
       if (!forwarded || !PAGE_FIRST_FORWARDED_COMMANDS.has(forwarded.command)) return;
-      host.send(MENU_ACTION_CHANNEL, forwarded.command);
+      appWebContents(host).send(MENU_ACTION_CHANNEL, forwarded.command);
     };
     yield* Scope.addFinalizer(
       scope,
@@ -1970,10 +1985,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       !wc ||
       wc.isDestroyed() ||
       wc.getType() !== "webview" ||
-      (Option.isSome(mainWindow) && wc.hostWebContents !== mainWindow.value.webContents)
+      (Option.isSome(mainWindow) &&
+        wc.hostWebContents !== mainWindow.value.webContents &&
+        (detachedPanelHost === null || wc.hostWebContents !== detachedPanelHost))
     ) {
       return yield* new PreviewWebContentsNotFoundError({ tabId, webContentsId });
     }
+    const handedOffUrl = guestNavigation.registered(tabId, wc);
     yield* rendererHistory.register(wc, { surface: "preview", tabId });
     const attached = yield* Ref.get(attachedRef);
     const annotationTheme = yield* Ref.get(annotationThemeRef);
@@ -2089,6 +2107,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const latestNavStatus = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.navStatus;
     if (
       pendingUrl &&
+      pendingUrl !== handedOffUrl &&
       latestNavStatus?.kind === "Loading" &&
       latestNavStatus.url === pendingUrl &&
       wc.getURL() !== pendingUrl
@@ -3535,7 +3554,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           }),
         );
         const wc = yield* requireWebContents(tabId);
-        const requestWebContents = wc.hostWebContents;
+        // The app captures the recording, whichever window embeds the guest.
+        const requestWebContents = wc.hostWebContents && appWebContents(wc.hostWebContents);
         if (requestWebContents === null) {
           return yield* new PreviewMainWindowClosedError({ tabId });
         }
@@ -3918,6 +3938,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     setCaptureDrawn,
     setColorScheme,
     setMainWindow,
+    setDetachedPanelHost: (host: Electron.WebContents | null) => {
+      detachedPanelHost = host;
+      if (currentMainWindow && !currentMainWindow.isDestroyed()) {
+        currentMainWindow.webContents.setBackgroundThrottling(
+          host === null && frameCaptureThrottling,
+        );
+      }
+    },
+    guestNavigation,
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) =>
       Effect.sync(() => {
         forwardedShortcuts = shortcuts;
@@ -4104,6 +4133,10 @@ export class PreviewManager extends Context.Service<
   PreviewManager,
   {
     readonly setMainWindow: (window: BrowserWindow) => Effect.Effect<void, PreviewManagerError>;
+    /** Lets guests the detached right panel window embeds register, or stops that with null. */
+    readonly setDetachedPanelHost: (host: Electron.WebContents | null) => void;
+    /** Carries a browser tab's history over when the tab changes window. */
+    readonly guestNavigation: GuestNavigationHandoff;
     readonly setForwardedShortcuts: (
       shortcuts: ReadonlyArray<PreviewForwardedShortcut>,
     ) => Effect.Effect<void>;
@@ -4281,6 +4314,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
 
   return PreviewManager.of({
     setMainWindow: operations.setMainWindow,
+    setDetachedPanelHost: operations.setDetachedPanelHost,
+    guestNavigation: operations.guestNavigation,
     setForwardedShortcuts: operations.setForwardedShortcuts,
     getBrowserSession: Effect.fn("PreviewManager.getBrowserSession")(
       function* (scope, persistent, namespace) {

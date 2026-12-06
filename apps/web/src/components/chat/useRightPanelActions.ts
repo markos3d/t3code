@@ -49,6 +49,7 @@ import { openDeviceSetupDialog } from "./ChatOverlayHosts";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
+import { focusDetachedRightPanel } from "../../detachedRightPanelStore";
 interface RightPanelActionsInput {
   readonly activeThreadRef: ScopedThreadRef | null;
   readonly activeProject: EnvironmentProject | null;
@@ -67,6 +68,8 @@ interface RightPanelActionsInput {
   readonly diffOpen: boolean;
   readonly previewPanelOpen: boolean;
   readonly rightPanelOpen: boolean;
+  /** The panel lives in its own desktop window, so toggling it raises that window. */
+  readonly rightPanelDetached: boolean;
   readonly canMaximizeRightPanel: boolean;
   readonly rightPanelMaximized: boolean;
   readonly supportsPullRequests: boolean;
@@ -106,6 +109,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     diffOpen,
     previewPanelOpen,
     rightPanelOpen,
+    rightPanelDetached,
     canMaximizeRightPanel,
     rightPanelMaximized,
     supportsPullRequests,
@@ -251,6 +255,10 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const activateRightPanelSurfaceStable = useStableCallback(activateRightPanelSurface);
   const toggleRightPanel = () => {
     if (!activeThreadRef) return;
+    if (rightPanelDetached) {
+      focusDetachedRightPanel();
+      return;
+    }
     if (rightPanelOpen) {
       closePreviewPanel();
       return;
@@ -277,7 +285,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const toggleThreadPanelStable = useStableCallback(toggleThreadPanel);
   const toggleRightPanelMaximized = () => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || rightPanelDetached) return;
     if (!rightPanelOpen) {
       // A closed panel opens straight into maximized.
       requestWorkspaceFocus({ area: "panel" });

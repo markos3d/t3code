@@ -79,6 +79,7 @@ describe("GhosttyTerminalSurface visibility", () => {
     class TerminalTestElement extends EventTarget {
       style: Record<string, string> = {};
       parentElement: TerminalTestElement | null = null;
+      ownerDocument = { defaultView: null, activeElement: null as unknown };
       clientWidth = 168;
       clientHeight = 104;
       width = 300;

@@ -3,10 +3,14 @@ import type {
   PreviewViewportSetting,
   ScopedThreadRef,
 } from "@t3tools/contracts";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { previewBridge } from "~/components/preview/previewBridge";
+import { useDetachedRightPanelStore } from "~/detachedRightPanelStore";
+import { PortalContainerProvider } from "~/lib/portalContainer";
 import {
   preventThumbButtonFocus,
   takeThumbButtonNavigation,
@@ -20,6 +24,7 @@ import { cn, isMacPlatform } from "~/lib/utils";
 import {
   browserSurfaceElementId,
   resolveBrowserSurfacePanelRect,
+  resolveBrowserSurfaceWindow,
   useBrowserSurfaceStore,
 } from "./browserSurfaceStore";
 import { useActiveBrowserRecordingTabIds } from "./browserRecording";
@@ -112,6 +117,18 @@ export function HostedBrowserWebview(props: {
   const backgroundActivity = useBrowserSurfaceStore(
     (state) => (state.activityByTabId[runtimeTabId] ?? 0) > 0,
   );
+  const detachedPanelWindow = useDetachedRightPanelStore(
+    (state) => state.windowRoot?.ownerDocument.defaultView ?? null,
+  );
+  // A tab that opens in the thread the detached panel shows starts in the panel's window.
+  const [firstWindow] = useState(() =>
+    useDetachedRightPanelStore.getState().threadKey === scopedThreadKey(threadRef)
+      ? detachedPanelWindow
+      : null,
+  );
+  const hostWindow = useBrowserSurfaceStore((state) =>
+    resolveBrowserSurfaceWindow(state.byTabId[runtimeTabId], detachedPanelWindow, firstWindow),
+  );
   const recordingActive = useActiveBrowserRecordingTabIds().has(runtimeTabId);
   usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
   const viewerSize = useThreadPreviewState(threadRef).desktopByTabId[tabId]?.viewerSize ?? null;
@@ -149,7 +166,29 @@ export function HostedBrowserWebview(props: {
 
   const [webviewGeneration, setWebviewGeneration] = useState(0);
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
-  const active = presentation.visible && presentation.rect !== null;
+  const [renderedWindow, setRenderedWindow] = useState(hostWindow);
+  const renderInWindow = useEffectEvent((nextWindow: Window) => {
+    setRenderedWindow(nextWindow);
+    setRecoverySrc(initialUrl ?? initialSrc);
+    setWebviewGeneration((generation) => generation + 1);
+  });
+  // A webview takes input only in the window that created it, and a guest cannot change
+  // windows. So a new element loads the tab's current page, once the desktop holds its history.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the desktop to hold the page's history before the webview moves to the window that shows the tab
+  useEffect(() => {
+    if (renderedWindow === hostWindow) return;
+    let cancelled = false;
+    const move = () => {
+      if (!cancelled) renderInWindow(hostWindow);
+    };
+    void (previewBridge?.holdNavigation(runtimeTabId) ?? Promise.resolve()).then(move, move);
+    return () => {
+      cancelled = true;
+    };
+  }, [hostWindow, renderedWindow, runtimeTabId]);
+  // A slot in the other window measured the rect until the webview moves there.
+  const active =
+    presentation.visible && presentation.rect !== null && renderedWindow === hostWindow;
   const shown = active || pictureInPicture;
   const reportedShown = useEffectEvent(() => serverDriven && shown);
   const remountCrashedWebview = useEffectEvent(() => {
@@ -169,7 +208,8 @@ export function HostedBrowserWebview(props: {
     let disposed = false;
     let recoveryTimeout: ReturnType<typeof setTimeout> | null = null;
     let registeredWebContentsId: number | null = null;
-    const register = () => {
+    let registerRetry: ReturnType<typeof setTimeout> | null = null;
+    const register = (retriesLeft: number) => {
       const lease = tabLeaseRef.current;
       if (!lease) return;
       void (async () => {
@@ -177,7 +217,20 @@ export function HostedBrowserWebview(props: {
           // Tab creation and webview attachment use separate effects; wait to avoid PreviewTabNotFoundError.
           await lease.ready;
           if (disposed || webviewRef.current !== webview) return;
-          const webContentsId = webview.getWebContentsId();
+          let webContentsId: number;
+          try {
+            webContentsId = webview.getWebContentsId();
+          } catch {
+            // did-attach can arrive before the element knows its guest. A guest that waits for
+            // its history loads nothing, so no dom-ready follows to register it.
+            if (retriesLeft > 0 && registerRetry === null) {
+              registerRetry = setTimeout(() => {
+                registerRetry = null;
+                register(retriesLeft - 1);
+              }, 50);
+            }
+            return;
+          }
           if (Number.isInteger(webContentsId) && webContentsId > 0) {
             await bridge.registerWebview(runtimeTabId, webContentsId);
             registeredWebContentsId = webContentsId;
@@ -186,6 +239,7 @@ export function HostedBrowserWebview(props: {
         } catch {}
       })();
     };
+    const registerAttached = () => register(20);
     const recoverGuest = () => {
       if (disposed || recoveryTimeout !== null) return;
       const recovery = planWebviewCrashRecovery(crashRecoveryRef.current, Date.now());
@@ -216,18 +270,19 @@ export function HostedBrowserWebview(props: {
       registeredWebContentsId = null;
       recoverGuest();
     });
-    webview.addEventListener("did-attach", register);
-    webview.addEventListener("dom-ready", register);
+    webview.addEventListener("did-attach", registerAttached);
+    webview.addEventListener("dom-ready", registerAttached);
     webview.addEventListener("render-process-gone", recoverGuest);
     webview.addEventListener("focus", dismissHostPopups);
     webview.addEventListener("ipc-message", guestPointerDown);
-    register();
+    register(0);
     return () => {
       disposed = true;
       if (recoveryTimeout !== null) clearTimeout(recoveryTimeout);
+      if (registerRetry !== null) clearTimeout(registerRetry);
       unsubscribeState();
-      webview.removeEventListener("did-attach", register);
-      webview.removeEventListener("dom-ready", register);
+      webview.removeEventListener("did-attach", registerAttached);
+      webview.removeEventListener("dom-ready", registerAttached);
       webview.removeEventListener("render-process-gone", recoverGuest);
       webview.removeEventListener("focus", dismissHostPopups);
       webview.removeEventListener("ipc-message", guestPointerDown);
@@ -252,7 +307,7 @@ export function HostedBrowserWebview(props: {
     setAspectRatioLocked(aspectRatio !== null);
   };
   const content = presentation.content;
-  const windowSize = useViewportSize();
+  const windowSize = useViewportSize(renderedWindow);
   // A streamed viewer's size is a page size at zoom 1, as a server-rendered tab applies it.
   const watchedSize = shown || viewport._tag !== "fill" ? null : viewerSize;
   const { width: hiddenWidth, height: hiddenHeight } = watchedSize
@@ -312,9 +367,9 @@ export function HostedBrowserWebview(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- schedules a frame that publishes the webview layout and scroll to the browser surface store
   useEffect(() => {
-    const frameId = window.requestAnimationFrame(syncContentPresentation);
-    return () => window.cancelAnimationFrame(frameId);
-  }, [syncContentPresentation]);
+    const frameId = renderedWindow.requestAnimationFrame(syncContentPresentation);
+    return () => renderedWindow.cancelAnimationFrame(frameId);
+  }, [renderedWindow, syncContentPresentation]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the webview wrapper element to its origin for a new tab or viewport size
   useEffect(() => {
@@ -343,16 +398,16 @@ export function HostedBrowserWebview(props: {
   useEffect(() => {
     const bridge = window.desktopBridge?.preview;
     if (!clientSettingsHydrated || !bridge || !serverDriven || !fullDetail) return;
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() =>
+    let frame = renderedWindow.requestAnimationFrame(() => {
+      frame = renderedWindow.requestAnimationFrame(() =>
         withDesktopTab(runtimeTabId, () => bridge.setCaptureDrawn(runtimeTabId, true)),
       );
     });
     return () => {
-      cancelAnimationFrame(frame);
+      renderedWindow.cancelAnimationFrame(frame);
       withDesktopTab(runtimeTabId, () => bridge.setCaptureDrawn(runtimeTabId, false));
     };
-  }, [clientSettingsHydrated, fullDetail, runtimeTabId, serverDriven]);
+  }, [clientSettingsHydrated, fullDetail, renderedWindow, runtimeTabId, serverDriven]);
 
   if (!clientSettingsHydrated || !config) return null;
 
@@ -384,7 +439,7 @@ export function HostedBrowserWebview(props: {
     hiddenSize: { width: hiddenWidth, height: hiddenHeight },
   });
 
-  return (
+  const surface = (
     <div
       ref={wrapperRef}
       id={browserSurfaceElementId(runtimeTabId)}
@@ -481,5 +536,11 @@ export function HostedBrowserWebview(props: {
         ) : null}
       </div>
     </div>
+  );
+  if (renderedWindow === window) return surface;
+  const hostBody = renderedWindow.document.body;
+  return createPortal(
+    <PortalContainerProvider value={hostBody}>{surface}</PortalContainerProvider>,
+    hostBody,
   );
 }

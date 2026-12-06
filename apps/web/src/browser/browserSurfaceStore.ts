@@ -17,6 +17,8 @@ export interface BrowserSurfacePresentation {
   readonly cornerRadius: number;
   readonly updatedAt: number;
   readonly owner: symbol | null;
+  /** The window of the slot that last claimed the tab; null stands for the main window. */
+  readonly hostWindow: Window | null;
 }
 
 export interface BrowserSurfaceContentPresentation {
@@ -33,7 +35,12 @@ interface BrowserSurfaceStoreState {
   readonly activityByTabId: Record<string, number>;
   readonly byTabId: Record<string, BrowserSurfacePresentation>;
   readonly acquireActivity: (tabId: string) => () => void;
-  readonly claim: (tabId: string, owner: symbol, fitSourceContent: boolean) => void;
+  readonly claim: (
+    tabId: string,
+    owner: symbol,
+    fitSourceContent: boolean,
+    hostWindow: Window | null,
+  ) => void;
   readonly present: (
     tabId: string,
     owner: symbol,
@@ -68,6 +75,23 @@ export function resolveBrowserSurfacePanelRect(
   return current?.rect ?? null;
 }
 
+/**
+ * The window a tab's webview renders in: the detached panel window once a slot there shows the
+ * tab, and the main window otherwise. A move reloads the page, so tabs nobody looks at stay put.
+ */
+export const resolveBrowserSurfaceWindow = (
+  presentation: BrowserSurfacePresentation | undefined,
+  detachedPanelWindow: Window | null,
+  /** Where a tab no slot has shown yet starts, so a tab opened in the panel loads once. */
+  firstWindow: Window | null = null,
+): Window => {
+  if (detachedPanelWindow === null) return window;
+  if (presentation?.hostWindow === detachedPanelWindow) return detachedPanelWindow;
+  const neverShown =
+    presentation === undefined || (presentation.owner === null && presentation.rect === null);
+  return neverShown && firstWindow === detachedPanelWindow ? detachedPanelWindow : window;
+};
+
 const rectEquals = (left: BrowserSurfaceRect | null, right: BrowserSurfaceRect): boolean =>
   left !== null &&
   left.x === right.x &&
@@ -98,7 +122,7 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
       });
     };
   },
-  claim: (tabId, owner, fitSourceContent) =>
+  claim: (tabId, owner, fitSourceContent, hostWindow) =>
     set((state) => {
       const current = state.byTabId[tabId];
       if (current?.owner === owner) return state;
@@ -115,6 +139,7 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
             cornerRadius: current?.cornerRadius ?? 0,
             updatedAt: Date.now(),
             owner,
+            hostWindow,
           },
         },
       };
@@ -156,6 +181,7 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
               cornerRadius: 0,
               updatedAt: Date.now(),
               owner: null,
+              hostWindow: null,
             },
           },
         };
@@ -214,10 +240,11 @@ export const acquireBrowserSurfaceActivity = (tabId: string): (() => void) =>
 export function acquireBrowserSurface(
   tabId: string,
   fitSourceContent = false,
+  hostWindow: Window | null = null,
 ): BrowserSurfaceLease {
   const owner = Symbol(`browser-surface:${tabId}`);
   let released = false;
-  useBrowserSurfaceStore.getState().claim(tabId, owner, fitSourceContent);
+  useBrowserSurfaceStore.getState().claim(tabId, owner, fitSourceContent, hostWindow);
 
   return {
     present: (rect, visible, cornerRadius = 0, zIndex = 30) => {

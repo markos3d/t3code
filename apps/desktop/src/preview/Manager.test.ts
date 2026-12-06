@@ -1382,8 +1382,14 @@ describe("PreviewManager", () => {
         expect(firstWebContents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
         expect(secondWebContents.setBackgroundThrottling.mock.calls).toEqual([[false]]);
 
+        // Docking the detached right panel must not throttle the window under a recording.
+        manager.setDetachedPanelHost({} as never);
+        manager.setDetachedPanelHost(null);
+        expect(setBackgroundThrottling.mock.calls).toEqual([[false], [false], [false]]);
+        setBackgroundThrottling.mockClear();
+
         yield* manager.stopRecording("tab_capture_throttling_2");
-        expect(setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+        expect(setBackgroundThrottling.mock.calls).toEqual([[true]]);
         expect(secondWebContents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
       }),
     ),

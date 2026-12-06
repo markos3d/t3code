@@ -99,7 +99,8 @@ import {
 } from "~/browser/previewRuntime";
 import { ServerBrowserSurface, type ServerBrowserHandle } from "~/browser/ServerBrowserSurface";
 import { cn } from "~/lib/utils";
-import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
+import { resolveBrowserSurfaceWindow, useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
+import { useDetachedRightPanelStore } from "~/detachedRightPanelStore";
 import { usePreviewSession } from "./usePreviewSession";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { AgentBrowserCursor } from "./AgentBrowserCursor";
@@ -169,17 +170,25 @@ function ServerTabFileNotShown(props: {
   );
 }
 
+function previewWebviewDocument(runtimeTabId: string): Document {
+  return resolveBrowserSurfaceWindow(
+    useBrowserSurfaceStore.getState().byTabId[runtimeTabId],
+    useDetachedRightPanelStore.getState().windowRoot?.ownerDocument.defaultView ?? null,
+  ).document;
+}
+
 function focusPreviewWebview(runtimeTabId: string) {
-  document
+  previewWebviewDocument(runtimeTabId)
     .querySelector<HTMLElement>(`[data-preview-viewport="${CSS.escape(runtimeTabId)}"] webview`)
     ?.focus();
 }
 
 function focusPreviewPage(runtimeTabId: string) {
-  const active = document.activeElement;
+  const hostDocument = previewWebviewDocument(runtimeTabId);
+  const active = hostDocument.activeElement;
   if (
     active &&
-    active !== document.body &&
+    active !== hostDocument.body &&
     !active.closest("[data-preview-panel-mode], [data-browser-surface-overlay]")
   ) {
     return;
@@ -515,6 +524,7 @@ export function PreviewView({
     await closePreviewSession({ closePreview, snapshot, tabId, threadRef });
   };
 
+  const rightPanelDetached = useDetachedRightPanelStore((state) => state.detached);
   const handlePictureInPicture = () => {
     if (!tabId) return;
     usePreviewMiniPlayerStore.getState().open(threadRef, browserMiniPlayerSource(tabId));
@@ -761,8 +771,8 @@ export function PreviewView({
       return;
     }
     // Capture app focus before main moves it into guest webContents.
-    const previouslyFocused =
-      typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+    const previouslyFocused = previewWebviewDocument(runtimeTabId)
+      .activeElement as HTMLElement | null;
     const pickRequest = { cancelled: false };
     let submitted = false;
     pickActiveRef.current = pickRequest;
@@ -989,7 +999,10 @@ export function PreviewView({
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
         onPictureInPicture={
-          tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
+          // The mini player shows only a tab the panel does not show, and a detached panel never closes.
+          tabId && (isServerTab || previewBridge) && !rightPanelDetached
+            ? handlePictureInPicture
+            : undefined
         }
         pictureInPictureDisabled={
           isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)

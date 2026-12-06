@@ -112,6 +112,16 @@ const closeTab = DesktopIpc.makeIpcMethod({
   }),
 });
 
+const holdNavigation = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_HOLD_NAVIGATION_CHANNEL,
+  payload: DesktopPreviewTabInputSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.preview.holdNavigation")(function* ({ tabId }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    manager.guestNavigation.hold(tabId);
+  }),
+});
+
 const registerWebview = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_REGISTER_WEBVIEW_CHANNEL,
   payload: DesktopPreviewRegisterWebviewInputSchema,
@@ -561,6 +571,7 @@ export const methods = [
   updateAnnotationVoice,
   createTab,
   closeTab,
+  holdNavigation,
   registerWebview,
   navigate,
   goBack,

@@ -23025,5 +23025,10 @@
   "15cf1e5f6faf65ee": "Ninguna voz coincide.",
   "466fedece1f482ae": "Modelo",
   "b04d07a7e53f477b": "El modelo de OpenRouter que transcribe tu dictado.",
-  "e7099a2abf7a2773": "tts texto a voz hablar leer en voz alta voz reproducción Grok OpenRouter ElevenLabs"
+  "e7099a2abf7a2773": "tts texto a voz hablar leer en voz alta voz reproducción Grok OpenRouter ElevenLabs",
+  "8a025e38cd64c5ea": "No se pudo abrir la ventana del panel",
+  "134a4eb0ea21f460": "Abre un hilo para mostrar su panel aquí.",
+  "dd89af0c8a2d6707": "Volver a acoplar a la ventana principal",
+  "bae5e27a70f52b9d": "Volver a acoplar a la ventana principal",
+  "74e0d7fbaf83268e": "Desacoplar en una ventana aparte"
 }

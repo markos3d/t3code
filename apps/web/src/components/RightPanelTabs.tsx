@@ -77,6 +77,7 @@ import {
 } from "react";
 
 import { isElectron } from "~/env";
+import { eventTargetElement } from "~/lib/editableFocus";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
 import type { RightPanelSurface } from "~/rightPanelStore";
@@ -119,6 +120,7 @@ import { FaviconImage } from "./preview/PreviewFaviconIcon";
 import { previewBridge } from "./preview/previewBridge";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { preventThumbButtonFocus, takeThumbButtonNavigation } from "./preview/thumbButtons";
+import { RightPanelDockControl } from "./chat/PanelLayoutControls";
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
 import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
 import { resolvePullRequestReferenceHost } from "./pullRequest/pullRequestDetail.logic";
@@ -143,6 +145,10 @@ export interface RightPanelTabsProps {
   defaultWidth?: number;
   inlineSize?: PreviewPanelInlineSize;
   layoutControls?: ReactNode;
+  /** Offers to move the panel into its own desktop window. Inline, the titlebar group shows the button. */
+  onUndock?: (() => void) | undefined;
+  /** Offers to move the panel from its own desktop window back into the main window. */
+  onDock?: (() => void) | undefined;
   selectionScope?: string | null;
   surfaces: readonly RightPanelSurface[];
   environmentId: EnvironmentId | null;
@@ -375,6 +381,7 @@ function RightPanelEmptyState(props: {
   const gt = useGT();
   const messages = useMessages();
   const [highlight, setHighlight] = useState(-1);
+  const launcherRef = useRef<HTMLDivElement>(null);
 
   const actions = [
     {
@@ -460,18 +467,20 @@ function RightPanelEmptyState(props: {
     if (!props.open) return;
     const action = surfaceShortcutActionForKey(availableActions, event);
     if (!action) return;
-    if (document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
-    const target = event.composedPath()[0] ?? event.target;
-    if (target instanceof Element && surfaceShortcutTargetsTypingContext(target)) return;
+    if (launcherRef.current?.ownerDocument.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
+    const target = eventTargetElement(event.composedPath()[0] ?? event.target);
+    if (target !== null && surfaceShortcutTargetsTypingContext(target)) return;
     event.preventDefault();
     event.stopPropagation();
     action.onClick();
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes a capture-phase window keydown listener for surface shortcuts while the menu is mounted
   useEffect(() => {
+    // The detached panel window takes its own keys.
+    const keyWindow = launcherRef.current?.ownerDocument.defaultView ?? window;
     const handler = (event: KeyboardEvent) => handleShortcut(event);
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
+    keyWindow.addEventListener("keydown", handler, true);
+    return () => keyWindow.removeEventListener("keydown", handler, true);
   }, []);
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -514,6 +523,7 @@ function RightPanelEmptyState(props: {
 
   return (
     <div
+      ref={launcherRef}
       data-workspace-focus-default
       tabIndex={0}
       onKeyDown={handleKeyDown}
@@ -1207,6 +1217,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
+  const undockInTitlebar = props.mode === "inline" && props.onUndock !== undefined;
   const browserProfiles = useBrowserDefaults().profiles;
   const { resolvedTheme } = useTheme();
   const tabListRef = useRef<HTMLDivElement>(null);
@@ -1354,8 +1365,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
 
   if ((props.open === false || !canAddSurface) && addSurfaceMenuOpen) setAddSurfaceMenuOpen(false);
 
+  // The detached panel lives in another window's document, with its own keys and layers.
+  const panelDocument = () => addSurfaceTriggerRef.current?.ownerDocument ?? document;
   const addSurfaceMenuBlocked = () =>
-    !addSurfaceMenuOpen && document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS) !== null;
+    !addSurfaceMenuOpen &&
+    panelDocument().querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS) !== null;
   const onNewSurfaceKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
     if (
@@ -1380,10 +1394,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes document keydown and the desktop menu action (forwarded from a focused browser page) for the new surface shortcut while the panel is open and can add a surface
   useEffect(() => {
     if (props.open === false || !canAddSurface) return;
-    document.addEventListener("keydown", onNewSurfaceKeyDown, true);
+    const keyTarget = addSurfaceTriggerRef.current?.ownerDocument ?? document;
+    keyTarget.addEventListener("keydown", onNewSurfaceKeyDown, true);
     const unsubscribe = window.desktopBridge?.onMenuAction(onMenuAction);
     return () => {
-      document.removeEventListener("keydown", onNewSurfaceKeyDown, true);
+      keyTarget.removeEventListener("keydown", onNewSurfaceKeyDown, true);
       unsubscribe?.();
     };
   }, [props.open, canAddSurface]);
@@ -1624,7 +1639,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       <div
         className={cn(
           "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
-          props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
+          props.mode !== "inline" || props.layoutControls
+            ? "pr-3"
+            : undockInTitlebar
+              ? "pr-36"
+              : "pr-28",
           ownsDesktopTitleBar && "drag-region",
           ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
           props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
@@ -1827,14 +1846,25 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             </div>
           ) : null}
         </div>
+        {props.onDock ? (
+          <RightPanelDockControl detached onToggle={props.onDock} />
+        ) : props.onUndock && !undockInTitlebar ? (
+          <RightPanelDockControl detached={false} onToggle={props.onUndock} />
+        ) : null}
         {props.layoutControls}
         {ownsDesktopTitleBar && !props.layoutControls ? (
-          <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
+          <span
+            aria-hidden
+            className={cn("hidden shrink-0 wco:block", undockInTitlebar ? "w-32" : "w-24")}
+          />
         ) : null}
         {ownsDesktopTitleBar ? (
           <span
             aria-hidden
-            className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+            className={cn(
+              "pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] [-webkit-app-region:no-drag]",
+              undockInTitlebar ? "w-36" : "w-28",
+            )}
           />
         ) : null}
       </div>

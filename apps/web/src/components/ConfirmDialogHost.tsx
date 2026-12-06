@@ -1,5 +1,5 @@
 import { msg, T, useMessages } from "gt-react";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 import {
   completeConfirmDialogClose,
@@ -7,6 +7,7 @@ import {
   respondToConfirmDialog,
   subscribeConfirmDialogHost,
 } from "../confirmDialog";
+import { focusedDocument, useDetachedRightPanelStore } from "../detachedRightPanelStore";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -64,6 +65,17 @@ export function ConfirmDialogHost() {
     readConfirmDialogState,
   );
 
+  // The question shows in the window the user works in: the detached right panel has its own.
+  const asking = state.status !== "idle";
+  const panelWindowOpen = useDetachedRightPanelStore((store) => store.windowRoot !== null);
+  const [host, setHost] = useState({ asking, container: document.body });
+  if (host.asking !== asking) {
+    setHost({ asking, container: asking ? focusedDocument().body : host.container });
+  } else if (host.container !== document.body && !panelWindowOpen) {
+    // The panel window closed under an open question; the user answers it here.
+    setHost({ asking, container: document.body });
+  }
+
   const copy = resolveConfirmDialogCopy(state.status === "idle" ? "" : state.message, m);
   const confirmVariant = state.status === "idle" ? "default" : state.variant;
   const focusConfirm = state.status !== "idle" && state.initialFocus === "confirm";
@@ -80,7 +92,7 @@ export function ConfirmDialogHost() {
         if (!open) completeConfirmDialogClose();
       }}
     >
-      <AlertDialogPopup>
+      <AlertDialogPopup portalContainer={host.container}>
         <AlertDialogHeader>
           <AlertDialogTitle>{copy.title}</AlertDialogTitle>
           {copy.description ? (

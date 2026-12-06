@@ -21467,5 +21467,10 @@
   "15cf1e5f6faf65ee": "没有匹配的声音。",
   "466fedece1f482ae": "模型",
   "b04d07a7e53f477b": "用于转写你的听写内容的 OpenRouter 模型。",
-  "e7099a2abf7a2773": "tts 文字转语音 朗读 语音 播放 Grok OpenRouter ElevenLabs"
+  "e7099a2abf7a2773": "tts 文字转语音 朗读 语音 播放 Grok OpenRouter ElevenLabs",
+  "8a025e38cd64c5ea": "无法打开面板窗口",
+  "134a4eb0ea21f460": "打开一个会话即可在此显示其面板。",
+  "dd89af0c8a2d6707": "停靠回主窗口",
+  "bae5e27a70f52b9d": "停靠回主窗口",
+  "74e0d7fbaf83268e": "分离到单独窗口"
 }

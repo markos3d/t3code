@@ -1630,7 +1630,10 @@ function ComposerPromptEditorTiptapInner(
           if (event.key === "Enter") {
             // On Android and iOS ProseMirror replays Enter as a made-up event whose `code` is
             // always "Enter". Restore the real keydown's code: empty for a software keyboard.
-            if (!(event instanceof KeyboardEvent)) {
+            // A real keydown in the detached panel window is that window's KeyboardEvent.
+            const ViewKeyboardEvent =
+              (event.view as typeof globalThis | null)?.KeyboardEvent ?? KeyboardEvent;
+            if (!(event instanceof ViewKeyboardEvent)) {
               Object.assign(event, { code: lastKeydownCodeRef.current });
             }
             const instance = (view.dom as TiptapEditorHTMLElement).editor;
