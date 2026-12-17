@@ -22,6 +22,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { revealDetachedPanel } from "../../detachedPanelStore";
 import { useDiffPanelStore } from "../../diffPanelStore";
 import { type ThreadPanelPresentation } from "../../rightPanelLayout";
 import {
@@ -73,6 +74,11 @@ interface RightPanelActionsInput {
   readonly rightPanelOpen: boolean;
   readonly canMaximizeRightPanel: boolean;
   readonly rightPanelMaximized: boolean;
+  /**
+   * Set while the panel is in its own window: the browser tab the main window's panel shows when
+   * it opens, or null without one.
+   */
+  readonly detached: { readonly browserSurface: RightPanelSurface | null } | null;
   readonly supportsPullRequests: boolean;
   readonly pullRequestsSurfaceAvailable: boolean;
   readonly subagentsSurfaceAvailable: boolean;
@@ -113,6 +119,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     rightPanelOpen,
     canMaximizeRightPanel,
     rightPanelMaximized,
+    detached,
     supportsPullRequests,
     pullRequestsSurfaceAvailable,
     subagentsSurfaceAvailable,
@@ -286,6 +293,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       closePreviewPanel();
       return;
     }
+    if (detached) {
+      if (detached.browserSurface) activateRightPanelSurface(detached.browserSurface);
+      else revealDetachedPanel();
+      return;
+    }
     useRightPanelStore.getState().toggleVisibility(activeThreadRef, view !== window);
     dockFloatingPreviewInPanel(activeThreadRef);
     focusActivePanelTerminal(activeThreadRef);
@@ -309,6 +321,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const toggleThreadPanelStable = useStableCallback(toggleThreadPanel);
   const toggleRightPanelMaximized = () => {
     if (!activeThreadRef) return;
+    if (detached?.browserSurface === null) return revealDetachedPanel();
     if (!rightPanelOpen) {
       // A closed panel opens straight into maximized.
       requestWorkspaceFocus({ area: "panel" }, view.document);

@@ -7,19 +7,30 @@ import { isElectron } from "./env";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
 import { trackPenPresses } from "./lib/pressPointer";
 
-export interface ThreadPopout {
+export interface PopoutWindow {
   readonly key: string;
   /** The window's name, which is how the desktop app finds it. */
   readonly name: string;
-  readonly threadRef: ScopedThreadRef;
   readonly window: Window;
+  /** Where the content's menus, popovers, tooltips and dialogs mount. */
+  readonly popups: HTMLElement;
+  readonly stopMirroringStyles: () => void;
+}
+
+export interface ThreadPopout extends PopoutWindow {
+  readonly threadRef: ScopedThreadRef;
   /** Where React draws the chat. */
   readonly chat: HTMLElement;
-  /** Where the chat's menus, popovers, tooltips and dialogs mount. */
-  readonly popups: HTMLElement;
   /** The chat, which `openThreadPopout` loads before it lists the window. */
   readonly ChatView: typeof import("./components/ChatView").default;
-  readonly stopMirroringStyles: () => void;
+}
+
+/** The window of an undocked right panel. It follows the main window's thread. */
+export interface PanelPopout extends PopoutWindow {
+  /** Where the main window's chat draws its panel. */
+  readonly content: HTMLElement;
+  /** Shows while no chat draws a panel. */
+  readonly placeholder: HTMLElement;
 }
 
 /**
@@ -31,14 +42,25 @@ export interface ThreadPopout {
  */
 export const useThreadPopoutStore = create<{
   readonly popouts: ReadonlyArray<ThreadPopout>;
+  readonly panel: PanelPopout | null;
   /**
    * The quote each pop-out last went to, by thread key. The main window keeps a quote in its URL;
    * a pop-out must leave that URL alone.
    */
   readonly citations: Readonly<Record<string, ThreadPopoutCitation>>;
-  /** The pop-out the user last worked in, by thread key; null when that is the main window. */
+  /** The key of the pop-out the user last worked in; null when that is the main window. */
   readonly workingKey: string | null;
-}>(() => ({ popouts: [], citations: {}, workingKey: null }));
+}>(() => ({ popouts: [], panel: null, citations: {}, workingKey: null }));
+
+type PopoutState = ReturnType<typeof useThreadPopoutStore.getState>;
+
+/** Every window this page draws into: the thread pop-outs and the undocked right panel. */
+export function openPopoutWindows({
+  popouts,
+  panel,
+}: Pick<PopoutState, "popouts" | "panel">): ReadonlyArray<ThreadPopout | PanelPopout> {
+  return panel === null ? popouts : [...popouts, panel];
+}
 
 export interface ThreadPopoutCitation {
   readonly citation: AssistantCitation;
@@ -66,9 +88,9 @@ export function useThreadPopout(threadRef: ScopedThreadRef | null): ThreadPopout
  * The pop-out the user is working in, if it is not the main window. The app's dialogs and toasts
  * are hosted once, in the main window's tree; they draw in this window so the user sees them.
  */
-export function useWorkingThreadPopout(): ThreadPopout | undefined {
+export function useWorkingPopout(): ThreadPopout | PanelPopout | undefined {
   return useThreadPopoutStore((state) =>
-    state.popouts.find((popout) => popout.key === state.workingKey),
+    openPopoutWindows(state).find((popout) => popout.key === state.workingKey),
   );
 }
 
@@ -104,10 +126,10 @@ export function showThreadPopoutCitation(
 }
 
 /** The pop-out that has the keyboard, if one does. */
-export function focusedThreadPopout(): ThreadPopout | undefined {
-  return useThreadPopoutStore
-    .getState()
-    .popouts.find((popout) => popout.window.document.hasFocus());
+export function focusedPopout(): PopoutWindow | undefined {
+  return openPopoutWindows(useThreadPopoutStore.getState()).find((popout) =>
+    popout.window.document.hasFocus(),
+  );
 }
 
 /**
@@ -115,7 +137,7 @@ export function focusedThreadPopout(): ThreadPopout | undefined {
  * while it has focus, and a click in a pop-out leaves this page's document without it.
  */
 export function focusedClipboard(): Clipboard {
-  return (focusedThreadPopout()?.window.navigator ?? navigator).clipboard;
+  return (focusedPopout()?.window.navigator ?? navigator).clipboard;
 }
 
 /**
@@ -237,7 +259,7 @@ function makeNodesWithThisDocument(child: Window): void {
   }
 }
 
-function createPopoutContainer(child: Document): HTMLElement {
+export function createPopoutContainer(child: Document): HTMLElement {
   const container = document.createElement("div");
   child.body.appendChild(container);
   return container;
@@ -247,7 +269,7 @@ function createPopoutContainer(child: Document): HTMLElement {
  * The packaged app loads its styles from files. A chat drawn before they arrive is measured
  * unstyled, and the timeline keeps the widest width it has measured.
  */
-function stylesLoaded(child: Document): Promise<unknown> {
+export function stylesLoaded(child: Document): Promise<unknown> {
   const pending = [
     ...child.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'),
   ].filter((link) => link.sheet === null);
@@ -260,6 +282,40 @@ function stylesLoaded(child: Document): Promise<unknown> {
         }),
     ),
   );
+}
+
+/** Makes an empty window that shows this page's styles. Null when it could not be made. */
+export async function openPopoutWindow(
+  prefix: string,
+  position?: { readonly left: number; readonly top: number },
+): Promise<Pick<PopoutWindow, "name" | "window" | "stopMirroringStyles"> | null> {
+  openedPopouts += 1;
+  const name = `${prefix}:${openedPopouts}`;
+  await window.desktopBridge?.allowThreadPopout(name);
+  const child = window.open(
+    "about:blank",
+    name,
+    position ? `popup,left=${position.left},top=${position.top}` : "popup",
+  );
+  if (child === null) return null;
+  makeNodesWithThisDocument(child);
+  trackPenPresses(child.document);
+  const stopMirroringDocument = mirrorDocumentStyles(child.document);
+  const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
+  return {
+    name,
+    window: child,
+    stopMirroringStyles: () => {
+      stopMirroringDocument();
+      stopTrackingWindowButtons();
+    },
+  };
+}
+
+/** Marks the pop-out as the one the user works in whenever it takes focus. */
+export function trackWorkingPopout({ key, window: child }: PopoutWindow): void {
+  watchMainWindowFocus();
+  child.addEventListener("focus", () => useThreadPopoutStore.setState({ workingKey: key }));
 }
 
 const opening = new Set<string>();
@@ -285,28 +341,17 @@ export async function openThreadPopout(
   let cancelled = false;
   // The window and its style mirror until the store lists them. An open that stops before then
   // closes both.
-  let pending: { readonly window: Window; readonly stopMirroringStyles: () => void } | null = null;
+  let pending: Awaited<ReturnType<typeof openPopoutWindow>> = null;
   const cancel = () => {
     cancelled = true;
     pending?.window.close();
   };
   cancelPendingOpens.add(cancel);
   try {
-    openedPopouts += 1;
-    const name = `t3-thread-popout:${openedPopouts}`;
-    await window.desktopBridge?.allowThreadPopout(name);
+    pending = await openPopoutWindow("t3-thread-popout");
+    if (pending === null) return false;
     if (cancelled) return true;
-    const child = window.open("about:blank", name, "popup");
-    if (child === null) return false;
-    makeNodesWithThisDocument(child);
-    trackPenPresses(child.document);
-    const stopMirroringDocument = mirrorDocumentStyles(child.document);
-    const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
-    const stopMirroringStyles = () => {
-      stopMirroringDocument();
-      stopTrackingWindowButtons();
-    };
-    pending = { window: child, stopMirroringStyles };
+    const { name, window: child, stopMirroringStyles } = pending;
     // A window closed while it gets ready never reports its styles as loaded.
     const closed = new Promise<"closed">((resolve) => {
       child.addEventListener("pagehide", () => resolve("closed"), { once: true });
@@ -334,8 +379,7 @@ export async function openThreadPopout(
     };
     // The user closing the window returns the thread to the main window.
     child.addEventListener("pagehide", () => closeThreadPopout(threadRef));
-    watchMainWindowFocus();
-    child.addEventListener("focus", () => useThreadPopoutStore.setState({ workingKey: key }));
+    trackWorkingPopout(popout);
     // A new window opens in front, but the user can leave it while the chat loads.
     useThreadPopoutStore.setState((state) => ({
       popouts: [...state.popouts, popout],

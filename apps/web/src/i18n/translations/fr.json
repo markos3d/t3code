@@ -23879,5 +23879,10 @@
   "db7510b9fd01d062": "Remplacements",
   "4b0d04596075e4c8": "Chaque dépôt utilise le compte par défaut. Ajoutez un remplacement pour utiliser un autre identifiant pour un propriétaire ou un dépôt.",
   "1c62629150f90c20": "Tous les dépôts de ce propriétaire",
-  "d474542c17ada902": "Ajouter un remplacement"
+  "d474542c17ada902": "Ajouter un remplacement",
+  "8a025e38cd64c5ea": "Impossible d’ouvrir la fenêtre du panneau",
+  "2df58c184083e48a": "Ouvrez un fil pour afficher son panneau ici",
+  "dd89af0c8a2d6707": "Réancrer dans la fenêtre principale",
+  "bae5e27a70f52b9d": "Réancrer dans la fenêtre principale",
+  "74e0d7fbaf83268e": "Détacher dans une fenêtre séparée"
 }

@@ -2,7 +2,7 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { dismissContextMenu } from "../contextMenuFallback";
 import { useRightPanelStore } from "../rightPanelStore";
-import { threadPopoutWindow } from "../threadPopoutStore";
+import { threadPopoutWindow, useThreadPopoutStore } from "../threadPopoutStore";
 
 const AREA_SELECTOR = "[data-workspace-area]";
 // Excludes non-modal notifications and non-dialog popups; recovery focuses only open dialogs.
@@ -459,7 +459,13 @@ export function startWorkspaceFocus(router: AnyRouter): () => void {
       if (next?.isOpen && (!before?.isOpen || next.activeSurfaceId !== before.activeSurfaceId)) {
         // The panel of a thread in its own window is in that window.
         const threadRef = parseScopedThreadKey(threadKey);
-        const view = threadRef ? threadPopoutWindow(threadRef) : undefined;
+        const activeSurface = next.surfaces.find((entry) => entry.id === next.activeSurfaceId);
+        // An undocked panel shows every tab but the browser's.
+        const view =
+          (threadRef ? threadPopoutWindow(threadRef) : undefined) ??
+          (activeSurface?.kind === "preview"
+            ? undefined
+            : useThreadPopoutStore.getState().panel?.window);
         requestWorkspaceFocus({ area: "panel" }, view?.document);
       }
     }

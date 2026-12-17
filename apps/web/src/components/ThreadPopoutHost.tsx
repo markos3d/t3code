@@ -77,9 +77,10 @@ const MAIN_WINDOW_COMMANDS = [
 
 /**
  * A pop-out window's own keys and focus: moving between its areas, and the app-wide commands,
- * which run in the main window. The chat registers its thread's commands itself.
+ * which run in the main window. The chat registers its thread's commands itself. `previewView` is
+ * the window that shows the thread's browser tabs.
  */
-function startPopoutWindow(view: Window): () => void {
+export function startPopoutWindow(view: Window, previewView = view): () => void {
   const commands: CommandHandlers = {};
   for (const command of MAIN_WINDOW_COMMANDS) {
     commands[command] = (event) => {
@@ -92,7 +93,7 @@ function startPopoutWindow(view: Window): () => void {
   commands["preview.toggle"] = (event) => {
     event.preventDefault();
     event.stopPropagation();
-    dispatchPreviewAction("toggle-panel", view);
+    dispatchPreviewAction("toggle-panel", previewView);
   };
   const moveFocus = (direction: 1 | -1) => (event: KeyboardEvent) => {
     if (event.isComposing) return false;

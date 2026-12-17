@@ -1,6 +1,6 @@
 import type { ConfirmDialogOptions, ConfirmDialogVariant } from "@t3tools/contracts";
 
-import { useThreadPopoutStore } from "./threadPopoutStore";
+import { openPopoutWindows, useThreadPopoutStore } from "./threadPopoutStore";
 
 type Confirmation = {
   readonly message: string;
@@ -85,8 +85,11 @@ export function confirmDialogsFor(view: Window) {
 }
 
 function workingWindow() {
-  const { popouts, workingKey } = useThreadPopoutStore.getState();
-  return popouts.find((popout) => popout.key === workingKey)?.window ?? globalThis.window;
+  const state = useThreadPopoutStore.getState();
+  return (
+    openPopoutWindows(state).find((popout) => popout.key === state.workingKey)?.window ??
+    globalThis.window
+  );
 }
 
 /** Undefined means no themed host is available. */

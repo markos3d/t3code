@@ -222,6 +222,7 @@ import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider"
 import { useRightPanelSheetLayout } from "../hooks/useRightPanelSheetLayout";
 import { PopoverCreateHandle } from "./ui/popover";
 import {
+  type RightPanelSurface,
   selectThreadPanelOpen,
   selectThreadRightPanelState,
   withoutConversationSurfaces,
@@ -268,7 +269,14 @@ import {
   type SideChatParentPanel,
 } from "~/lib/sideChatPane";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { useThreadPopoutStore } from "~/threadPopoutStore";
+import { threadPopoutsSupported, useThreadPopoutStore } from "~/threadPopoutStore";
+import { dockRightPanel, undockRightPanel, useDetachedPanelStore } from "~/detachedPanelStore";
+import { splitRightPanel, useRightPanelSplit } from "~/rightPanelSplit";
+import {
+  DetachedPanelContent,
+  DetachedPanelShortcuts,
+  DetachedPanelWindowScope,
+} from "./DetachedPanelHost";
 import {
   NO_PROVIDER_MODEL_SELECTION,
   providerInstanceEntriesFor,
@@ -390,6 +398,7 @@ import { useOpenFavoriteEditorShortcut } from "./chat/OpenInPickerShortcut";
 import {
   PanelLayoutControls,
   type PanelLayoutControlsProps,
+  RightPanelDockControl,
   RightPanelMaximizeControl,
   ThreadPanelHeaderControl,
   WorkspaceTitlebarControls,
@@ -467,7 +476,7 @@ import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
-import type { RightPanelTabsHandle } from "./RightPanelTabs";
+import { RightPanelTabs, type RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
@@ -603,6 +612,9 @@ function createPromptHistoryReader(input: {
 const selectShellTitle = (shell: EnvironmentThreadShell | null) => shell?.title ?? null;
 const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
   shell?.worktreePath ?? null;
+const NO_COMPOSER_REF = { current: null };
+const noop = () => undefined;
+const NO_PREVIEWS = {};
 
 export default function ChatView(props: ChatViewProps) {
   const gt = useGT();
@@ -1365,9 +1377,22 @@ export default function ChatView(props: ChatViewProps) {
   const storedRightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
+  const backgroundThread = use(BackgroundThreadContext);
+  const panelDetached = useDetachedPanelStore((state) => state.detached);
+  const panelSplit = useRightPanelSplit(
+    activeThreadKey,
+    storedRightPanelState,
+    panelDetached && isElectron && !embedded && !poppedOut && !backgroundThread,
+  );
+  const panelPopout = useThreadPopoutStore((state) => (panelSplit === null ? null : state.panel));
+  // What this window shows. An undocked panel leaves only its browser tabs here.
   const rightPanelState = poppedOut
     ? withoutConversationSurfaces(storedRightPanelState)
-    : storedRightPanelState;
+    : (panelSplit?.docked ?? storedRightPanelState);
+  const detachedSurface =
+    panelSplit?.detached.surfaces.find(
+      (surface) => surface.id === panelSplit.detached.activeSurfaceId,
+    ) ?? null;
   const shouldUsePlanSidebarSheet = prefersPlanSidebarSheet && rightPanelState.maximized !== true;
   const activeRightPanelSurface = rightPanelState.isOpen
     ? (rightPanelState.surfaces.find((surface) => surface.id === rightPanelState.activeSurfaceId) ??
@@ -1378,7 +1403,7 @@ export default function ChatView(props: ChatViewProps) {
     selectThreadPreviewMiniPlayer(state.byThreadKey, activeThreadRef),
   );
   const panelTerminalIds = new Set(
-    rightPanelState.surfaces.flatMap((surface) =>
+    storedRightPanelState.surfaces.flatMap((surface) =>
       surface.kind === "terminal" ? surface.terminalIds : [],
     ),
   );
@@ -1402,17 +1427,20 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelControlsAtRoot = rightPanelPresent && !shouldUsePlanSidebarSheet;
   // What the panel draws, which outlives `rightPanelState` while the panel animates closed.
   const renderedRightPanelState =
-    rightPanelPresence.value !== null && poppedOut
-      ? withoutConversationSurfaces(rightPanelPresence.value)
-      : rightPanelPresence.value;
+    rightPanelPresence.value === null
+      ? null
+      : poppedOut
+        ? withoutConversationSurfaces(rightPanelPresence.value)
+        : panelSplit
+          ? splitRightPanel(rightPanelPresence.value, panelSplit.memory).docked
+          : rightPanelPresence.value;
   const renderedRightPanelSurfaces = renderedRightPanelState?.surfaces ?? [];
   const renderedRightPanelSurface =
     renderedRightPanelSurfaces.find(
       (surface) => surface.id === renderedRightPanelState?.activeSurfaceId,
     ) ?? null;
-  const previewMiniPlayerVisible = shouldRenderPreviewMiniPlayer(
-    activePreviewMiniPlayer?.source ?? null,
-    renderedRightPanelSurface,
+  const previewMiniPlayerVisible = [renderedRightPanelSurface, detachedSurface].every((surface) =>
+    shouldRenderPreviewMiniPlayer(activePreviewMiniPlayer?.source ?? null, surface),
   );
   const canMaximizeRightPanel = rightPanelOpen;
   // An embedded side chat has no panel; a stale maximized flag would hide its own column.
@@ -2107,7 +2135,6 @@ export default function ChatView(props: ChatViewProps) {
   const filesMutationId =
     filesHead === null ? workspaceMutationId : `${workspaceMutationId ?? ""}:${filesHead}`;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const backgroundThread = use(BackgroundThreadContext);
   const ownerDocument = view.document;
   const scriptKeybindings =
     environmentById.get(environmentId)?.serverConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
@@ -2384,11 +2411,12 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadId,
     activeThreadRef,
     activeProject,
-    activeRightPanelSurface,
+    activeRightPanelSurface: panelSplit ? detachedSurface : activeRightPanelSurface,
     runningTerminalIds,
     activeServerOrderedTerminalIds,
     activeTerminalLabelsById,
     panelTerminalIds,
+    panelView: panelPopout?.window,
     canReuseTerminal,
     gitCwd,
     setTerminalUiLaunchContext,
@@ -2574,6 +2602,7 @@ export default function ChatView(props: ChatViewProps) {
   } = useRightPanelSurfaceClose({
     threadRef: activeThreadRef,
     terminalLabelsById: activeTerminalLabelsById,
+    panelView: panelPopout?.window,
   });
   const closeRightPanelSurfaceStable = closeRightPanelSurface;
   const persistThreadSettingsForNextTurn = async (input: {
@@ -2966,6 +2995,12 @@ export default function ChatView(props: ChatViewProps) {
     rightPanelOpen,
     canMaximizeRightPanel,
     rightPanelMaximized,
+    detached: panelSplit && {
+      browserSurface:
+        panelSplit.docked.surfaces.find(
+          (surface) => surface.id === panelSplit.docked.activeSurfaceId,
+        ) ?? null,
+    },
     supportsPullRequests,
     pullRequestsSurfaceAvailable: linkedItemsSurfaceAvailable,
     subagentsSurfaceAvailable,
@@ -3298,16 +3333,16 @@ export default function ChatView(props: ChatViewProps) {
     setTerminalUiLaunchContext(null);
   }
 
-  const getShortcutContext = (target?: EventTarget | null) => {
+  const getShortcutContext = (target?: EventTarget | null, focusDocument = ownerDocument) => {
     // Each window has its own focus: a thread pop-out's terminal and panel are in its window.
-    const activeElement = ownerDocument.activeElement;
+    const activeElement = focusDocument.activeElement;
     const eventTarget = target === undefined ? activeElement : target;
     return {
-      terminalFocus: getTerminalFocusOwner(ownerDocument) !== null,
+      terminalFocus: getTerminalFocusOwner(focusDocument) !== null,
       terminalOpen: Boolean(terminalUiState.terminalOpen),
-      previewFocus: isPreviewFocused(ownerDocument),
+      previewFocus: isPreviewFocused(focusDocument),
       previewOpen: previewPanelOpen,
-      rightPanelOpen,
+      rightPanelOpen: rightPanelOpen || focusDocument !== ownerDocument,
       editableFocus: isEditableFocused(eventTarget),
       modelPickerOpen: composerRef.current?.isModelPickerOpen() ?? false,
       composerFocus:
@@ -3333,6 +3368,9 @@ export default function ChatView(props: ChatViewProps) {
   };
   const getShortcutContextStable = useStableCallback(getShortcutContext);
   const retainedSkillMentions = useAtomValue(serverEnvironment.skillMentionsAtom(environmentId));
+  const getDetachedShortcutContextStable = useStableCallback((target?: EventTarget | null) =>
+    getShortcutContext(target, panelPopout?.window.document),
+  );
   const timelineSkills = activeProviderStatus
     ? resolveProviderMentionSkillsForCwd(activeProviderStatus, gitCwd, retainedSkillMentions)
     : EMPTY_PROVIDER_SKILLS;
@@ -3350,6 +3388,20 @@ export default function ChatView(props: ChatViewProps) {
     if (rightPanelTabsRef.current?.closeSelectedTabs()) return;
     if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);
   });
+  const detachedPanelTabsRef = useRef<RightPanelTabsHandle>(null);
+  const undockRightPanelStable = useStableCallback(() => {
+    undockRightPanel();
+  });
+  const showRightPanelStable = useStableCallback(() => {
+    if (activeThreadRef) useRightPanelStore.getState().show(activeThreadRef);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the user can dock the panel by closing its native window; the panel must then show here
+  useEffect(() => {
+    if (!panelDetached || poppedOut || embedded || backgroundThread) return;
+    return () => {
+      if (!useDetachedPanelStore.getState().detached) showRightPanelStable();
+    };
+  }, [panelDetached, poppedOut, embedded, backgroundThread, showRightPanelStable]);
 
   const findStepRef = useChatShortcuts({
     enabled: activeThreadId !== null && !backgroundThread,
@@ -4024,64 +4076,68 @@ export default function ChatView(props: ChatViewProps) {
     return embedded ? null : <NoActiveThreadState />;
   }
 
-  const rightPanelContent = activeThreadRef ? (
-    <RightPanelSurfaceContent
-      surface={renderedRightPanelSurface}
-      activeSurfaceId={activeRightPanelSurface?.id ?? null}
-      threadRef={activeThreadRef}
-      serverThreadRef={routeKind === "server" ? routeThreadRef : null}
-      environmentId={activeThread.environmentId}
-      visible={rightPanelOpen}
-      composerDraftTarget={composerDraftTarget}
-      keybindings={keybindings}
-      previewScripts={activeProject ? activeProjectScripts : undefined}
-      workspaceMutationId={filesMutationId}
-      workspaceRevision={workspaceRevision.revision}
-      getShortcutContext={getShortcutContextStable}
-      onSendAnnotation={sendPreviewAnnotationStable}
-      onCloseSurface={closeRightPanelSurface}
-      sideChatParentPanel={sideChatParentPanel}
-      onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
-      onOpenInMainView={openSurfaceInMainView}
-      terminal={{
-        launchContext: activeTerminalLaunchContext ?? null,
-        keybindings,
-        onAddTerminalContext: addTerminalContextToDraftStable,
-        onSplitTerminal: splitPanelTerminalStable,
-        onSplitTerminalVertical: splitPanelTerminalVerticalStable,
-        onNewTerminal: addTerminalSurfaceStable,
-        onActiveTerminalChange: activatePanelTerminalStable,
-        onCloseTerminal: closePanelTerminalStable,
-        splitShortcutLabel: splitTerminalShortcutLabel ?? undefined,
-        splitVerticalShortcutLabel: splitTerminalVerticalShortcutLabel ?? undefined,
-        newShortcutLabel: newTerminalShortcutLabel ?? undefined,
-        closeShortcutLabel: closeTerminalShortcutLabel ?? undefined,
-      }}
-      pullRequest={{
-        capabilityKnown: pullRequestsCapabilityKnown,
-        supported: supportsPullRequests,
-        projectId: activeThread.projectId,
-        pullRequests: visiblePullRequests,
-        linkedPullRequest: linkedThreadPullRequest,
-        branchPullRequest: activeThreadShell?.branchPullRequest ?? activeThread.branchPullRequest,
-        onBack:
-          pullRequestsSurfaceAvailable && visiblePullRequestCount > 1
-            ? addPullRequestsSurfaceStable
-            : undefined,
-      }}
-      issuesSupported={serverConfig?.environment.capabilities.issues === true}
-      files={{
-        projectId: activeProject?.id,
-        projectName: activeProject?.title ?? null,
-        workspaceRoot: activeWorkspaceRoot,
-        availableEditors,
-        pendingSurfaceIds: pendingFileSurfaceIds,
-        onOpenFile: openFileSurfaceStable,
-        onAttachFile: canAttachPreviewFile ? onAttachPreviewFile : undefined,
-        onPendingChange: handleFilePendingChangeStable,
-      }}
-    />
-  ) : null;
+  const renderPanelContent = (panel: {
+    readonly surface: RightPanelSurface | null;
+    readonly activeSurfaceId: string | null;
+    readonly visible: boolean;
+    readonly getShortcutContext: typeof getDetachedShortcutContextStable;
+  }) =>
+    activeThreadRef ? (
+      <RightPanelSurfaceContent
+        {...panel}
+        threadRef={activeThreadRef}
+        serverThreadRef={routeKind === "server" ? routeThreadRef : null}
+        environmentId={activeThread.environmentId}
+        composerDraftTarget={composerDraftTarget}
+        keybindings={keybindings}
+        previewScripts={activeProject ? activeProjectScripts : undefined}
+        workspaceMutationId={filesMutationId}
+        workspaceRevision={workspaceRevision.revision}
+        onSendAnnotation={sendPreviewAnnotationStable}
+        onCloseSurface={closeRightPanelSurface}
+        sideChatParentPanel={sideChatParentPanel}
+        onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
+        onOpenInMainView={openSurfaceInMainView}
+        terminal={{
+          launchContext: activeTerminalLaunchContext ?? null,
+          keybindings,
+          onAddTerminalContext: addTerminalContextToDraftStable,
+          onSplitTerminal: splitPanelTerminalStable,
+          onSplitTerminalVertical: splitPanelTerminalVerticalStable,
+          onNewTerminal: addTerminalSurfaceStable,
+          onActiveTerminalChange: activatePanelTerminalStable,
+          onCloseTerminal: closePanelTerminalStable,
+          splitShortcutLabel: splitTerminalShortcutLabel ?? undefined,
+          splitVerticalShortcutLabel: splitTerminalVerticalShortcutLabel ?? undefined,
+          newShortcutLabel: newTerminalShortcutLabel ?? undefined,
+          closeShortcutLabel: closeTerminalShortcutLabel ?? undefined,
+        }}
+        pullRequest={{
+          capabilityKnown: pullRequestsCapabilityKnown,
+          supported: supportsPullRequests,
+          projectId: activeThread.projectId,
+          pullRequests: visiblePullRequests,
+          linkedPullRequest: linkedThreadPullRequest,
+          branchPullRequest: activeThreadShell?.branchPullRequest ?? activeThread.branchPullRequest,
+          onBack:
+            pullRequestsSurfaceAvailable && visiblePullRequestCount > 1
+              ? addPullRequestsSurfaceStable
+              : undefined,
+        }}
+        issuesSupported={serverConfig?.environment.capabilities.issues === true}
+        files={{
+          projectId: activeProject?.id,
+          projectName: activeProject?.title ?? null,
+          workspaceRoot: activeWorkspaceRoot,
+          availableEditors,
+          pendingSurfaceIds: pendingFileSurfaceIds,
+          onOpenFile: openFileSurfaceStable,
+          onAttachFile: canAttachPreviewFile ? onAttachPreviewFile : undefined,
+          onPendingChange: handleFilePendingChangeStable,
+        }}
+      />
+    ) : null;
+  const canUndockPanel = threadPopoutsSupported && !poppedOut && !panelDetached;
   const panelToggleControlProps = {
     terminalAvailable: activeProject !== null,
     terminalOpen: terminalUiState.terminalOpen,
@@ -4116,10 +4172,74 @@ export default function ChatView(props: ChatViewProps) {
       maximized={rightPanelMaximized}
       onToggleMaximized={toggleRightPanelMaximizedStable}
       maximizeShortcutLabel={rightPanelMaximizeShortcutLabel}
+      onUndock={canUndockPanel ? undockRightPanelStable : undefined}
     >
       {panelToggleControls}
     </WorkspaceTitlebarControls>
   );
+  // Shared by the panel in this window and the one in its own window.
+  const rightPanelTabsProps =
+    activeThreadRef && !embedded
+      ? {
+          keybindings,
+          selectionScope: activeThreadKey,
+          environmentId: activeThreadRef.environmentId,
+          pendingSurfaceIds: pendingFileSurfaceIds,
+          terminalLabelsById: activeTerminalLabelsById,
+          onActivate: activateRightPanelSurfaceStable,
+          onKeepFile: keepFileSurfaceStable,
+          onCloseSurface: closeRightPanelSurfaceStable,
+          onCloseSelectedSurfaces: closeSelectedRightPanelSurfaces,
+          onOpenInMainView: openSurfaceInMainView,
+          onRenameDevice: (surfaceId: string, title: string) => {
+            useRightPanelStore
+              .getState()
+              .renameDevice(
+                activeThreadRef,
+                surfaceId,
+                title,
+                messages(msg({ context: "a simulator or emulator" })`Device`),
+              );
+          },
+          onCloseOtherSurfaces: closeOtherRightPanelSurfacesStable,
+          onCloseSurfacesToRight: closeRightPanelSurfacesToRightStable,
+          onCloseAllSurfaces: closeAllRightPanelSurfacesStable,
+          onMoveSurfaces: moveRightPanelSurfacesStable,
+          onCopyFilePath: copyRightPanelFilePathStable,
+          onAddBrowser: () => createBrowserSurface(),
+          onAddBrowserInProfile: createBrowserSurfaceStable,
+          onDuplicateBrowser: duplicateBrowserSurfaceStable,
+          onAddTerminal: addTerminalSurfaceStable,
+          onAddDiff: addDiffSurfaceStable,
+          onAddFiles: addFilesSurfaceStable,
+          onAddPullRequest: addPullRequestSurfaceStable,
+          onAddPullRequests: addPullRequestsSurfaceStable,
+          onAddDevice: addDeviceSurfaceStable,
+          onAddSubagents: isServerThread ? addSubagentsSurfaceStable : undefined,
+          onAddSideChat: sideChatsOffered ? openSideChatStable : undefined,
+          browserAvailable: canOperatePreview && browserAvailable,
+          terminalAvailable: activeProject !== null && canOperateTerminal,
+          diffAvailable,
+          filesAvailable: activeProject !== null,
+          pullRequestAvailable: pullRequestSurfaceAvailable,
+          pullRequestsAvailable: linkedItemsSurfaceAvailable,
+          deviceAvailable: true,
+          subagentsAvailable: subagentsSurfaceAvailable,
+          subagentsStatus: subagentsTabStatus,
+          sideChatAvailable: sideChat.available,
+          sideChatDisabledReason,
+        }
+      : null;
+  // Each window's "close others" and "close all" stay within the tabs that window shows.
+  const tabGroupCloseActions = (group: readonly RightPanelSurface[]) => ({
+    onCloseOtherSurfaces: (surface: RightPanelSurface) =>
+      closeSelectedRightPanelSurfaces(group.filter((entry) => entry.id !== surface.id)),
+    onCloseSurfacesToRight: (surface: RightPanelSurface) =>
+      closeSelectedRightPanelSurfaces(
+        group.slice(group.findIndex((entry) => entry.id === surface.id) + 1),
+      ),
+    onCloseAllSurfaces: () => closeSelectedRightPanelSurfaces(group),
+  });
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
     setDragActive: setIsWorkspaceFileDragActive,
     addFiles: addDroppedFilesToComposer,
@@ -4141,7 +4261,11 @@ export default function ChatView(props: ChatViewProps) {
       ref={setWorkspaceLayoutElement}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
     >
-      {embedded ? null : (
+      {embedded ? null : panelPopout ? (
+        <DetachedPanelWindowScope panel={panelPopout}>
+          <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
+        </DetachedPanelWindowScope>
+      ) : (
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
       )}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
@@ -4861,8 +4985,10 @@ export default function ChatView(props: ChatViewProps) {
         ) : null}
       </div>
 
-      {rightPanelPresent && activeThreadRef && !embedded ? (
+      {rightPanelPresent && activeThreadRef && rightPanelTabsProps ? (
         <ChatRightPanel
+          {...rightPanelTabsProps}
+          {...(panelSplit ? tabGroupCloseActions(renderedRightPanelSurfaces) : {})}
           ref={rightPanelTabsRef}
           threadRef={activeThreadRef}
           sheet={shouldUsePlanSidebarSheet}
@@ -4874,12 +5000,15 @@ export default function ChatView(props: ChatViewProps) {
           sheetAnimationDurationMs={panelAnimationsActive ? panelAnimationDurationMs : 0}
           onCloseSheet={closePreviewPanelStable}
           open={rightPanelOpen}
-          keybindings={keybindings}
           getShortcutContext={getShortcutContextStable}
           maximized={rightPanelMaximized}
+          canUndock={canUndockPanel}
           layoutControls={
             rightPanelOpen ? (
               <div className="mr-px flex items-center gap-1">
+                {canUndockPanel ? (
+                  <RightPanelDockControl detached={false} onToggle={undockRightPanelStable} />
+                ) : null}
                 <RightPanelMaximizeControl
                   maximized={rightPanelMaximized}
                   onToggle={toggleRightPanelMaximizedStable}
@@ -4890,57 +5019,61 @@ export default function ChatView(props: ChatViewProps) {
             ) : null
           }
           surfaces={renderedRightPanelSurfaces}
-          selectionScope={activeThreadKey}
-          environmentId={activeThreadRef.environmentId}
           activeSurfaceId={renderedRightPanelSurface?.id ?? null}
-          pendingSurfaceIds={pendingFileSurfaceIds}
-          terminalLabelsById={activeTerminalLabelsById}
-          onActivate={activateRightPanelSurfaceStable}
-          onKeepFile={keepFileSurfaceStable}
-          onCloseSurface={closeRightPanelSurfaceStable}
-          onCloseSelectedSurfaces={closeSelectedRightPanelSurfaces}
-          onOpenInMainView={openSurfaceInMainView}
-          onRenameDevice={(surfaceId, title) => {
-            if (activeThreadRef)
-              useRightPanelStore
-                .getState()
-                .renameDevice(
-                  activeThreadRef,
-                  surfaceId,
-                  title,
-                  messages(msg({ context: "a simulator or emulator" })`Device`),
-                );
-          }}
-          onCloseOtherSurfaces={closeOtherRightPanelSurfacesStable}
-          onCloseSurfacesToRight={closeRightPanelSurfacesToRightStable}
-          onCloseAllSurfaces={closeAllRightPanelSurfacesStable}
-          onMoveSurfaces={moveRightPanelSurfacesStable}
-          onCopyFilePath={copyRightPanelFilePathStable}
-          onAddBrowser={() => createBrowserSurface()}
-          onAddBrowserInProfile={createBrowserSurfaceStable}
-          onDuplicateBrowser={duplicateBrowserSurfaceStable}
-          onAddTerminal={addTerminalSurfaceStable}
-          onAddDiff={addDiffSurfaceStable}
-          onAddFiles={addFilesSurfaceStable}
-          onAddPullRequest={addPullRequestSurfaceStable}
-          onAddPullRequests={addPullRequestsSurfaceStable}
-          onAddDevice={addDeviceSurfaceStable}
-          onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
-          onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
-          browserAvailable={canOperatePreview && browserAvailable}
-          terminalAvailable={activeProject !== null && canOperateTerminal}
-          diffAvailable={diffAvailable}
-          filesAvailable={activeProject !== null}
-          pullRequestAvailable={pullRequestSurfaceAvailable}
-          pullRequestsAvailable={linkedItemsSurfaceAvailable}
-          deviceAvailable={activeThreadRef !== null}
-          subagentsAvailable={subagentsSurfaceAvailable}
-          subagentsStatus={subagentsTabStatus}
-          sideChatAvailable={sideChat.available}
-          sideChatDisabledReason={sideChatDisabledReason}
         >
-          {rightPanelContent}
+          {renderPanelContent({
+            surface: renderedRightPanelSurface,
+            activeSurfaceId: activeRightPanelSurface?.id ?? null,
+            visible: rightPanelOpen,
+            getShortcutContext: getShortcutContextStable,
+          })}
         </ChatRightPanel>
+      ) : null}
+      {panelPopout && panelSplit && rightPanelTabsProps ? (
+        <DetachedPanelContent panel={panelPopout} title={activeThread.title}>
+          <DetachedPanelShortcuts
+            enabled={activeThreadId !== null}
+            keybindings={keybindings}
+            scriptKeybindings={scriptKeybindings}
+            getShortcutContext={getDetachedShortcutContextStable}
+            threadFindActive={false}
+            // The composer is in the main window, so this window's keys leave it alone.
+            composerRef={NO_COMPOSER_REF}
+            branchToolbarRef={NO_COMPOSER_REF}
+            closeThreadFind={noop}
+            commands={{
+              ...terminalShortcuts,
+              ...rightPanelShortcuts,
+              "rightPanel.close": ({ event }) => {
+                if (!detachedSurface) return false;
+                if (event.repeat || detachedPanelTabsRef.current?.closeSelectedTabs()) return;
+                closeRightPanelSurface(detachedSurface);
+              },
+            }}
+            fallback={noop}
+          />
+          <RightPanelTabs
+            {...rightPanelTabsProps}
+            {...tabGroupCloseActions(panelSplit.detached.surfaces)}
+            ref={detachedPanelTabsRef}
+            mode="sidebar"
+            fillsWindow
+            getShortcutContext={getDetachedShortcutContextStable}
+            layoutControls={<RightPanelDockControl detached onToggle={dockRightPanel} />}
+            surfaces={panelSplit.detached.surfaces}
+            activeSurfaceId={panelSplit.detached.activeSurfaceId}
+            // Browser tabs stay in the main window, so this window has no previews.
+            previewSessions={NO_PREVIEWS}
+            desktopByTabId={NO_PREVIEWS}
+          >
+            {renderPanelContent({
+              surface: detachedSurface,
+              activeSurfaceId: detachedSurface?.id ?? null,
+              visible: true,
+              getShortcutContext: getDetachedShortcutContextStable,
+            })}
+          </RightPanelTabs>
+        </DetachedPanelContent>
       ) : null}
 
       <RevertConfirmHost

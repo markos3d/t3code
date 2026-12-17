@@ -23463,5 +23463,10 @@
   "db7510b9fd01d062": "Overrides",
   "4b0d04596075e4c8": "Every repository uses the default account. Add an override to use another login for one owner or repository.",
   "1c62629150f90c20": "All of this owner's repositories",
-  "d474542c17ada902": "Add override"
+  "d474542c17ada902": "Add override",
+  "8a025e38cd64c5ea": "Could not open the panel window",
+  "2df58c184083e48a": "Open a thread to show its panel here",
+  "dd89af0c8a2d6707": "Dock back to main window",
+  "bae5e27a70f52b9d": "Dock back to main window",
+  "74e0d7fbaf83268e": "Undock into separate window"
 }

@@ -79,6 +79,8 @@ interface ChatTerminalActionsInput {
   readonly activeServerOrderedTerminalIds: ReadonlyArray<string>;
   readonly activeTerminalLabelsById: ReadonlyMap<string, string>;
   readonly panelTerminalIds: ReadonlySet<string>;
+  /** The window of an undocked panel, where closing its terminals asks for confirmation. */
+  readonly panelView: Window | undefined;
   readonly canReuseTerminal: boolean;
   readonly gitCwd: string | null;
   readonly setTerminalUiLaunchContext: Dispatch<SetStateAction<TerminalLaunchContext | null>>;
@@ -105,6 +107,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     activeServerOrderedTerminalIds,
     activeTerminalLabelsById,
     panelTerminalIds,
+    panelView,
     canReuseTerminal,
     gitCwd,
     setTerminalUiLaunchContext,
@@ -407,7 +410,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   const requestClosePanelTerminal = (terminalId: string) => {
     if (!hasTerminalWriteAccess()) return;
     const label = activeTerminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId, m);
-    void confirmTerminalClose([label], view).then((confirmed) => {
+    void confirmTerminalClose([label], panelView ?? view).then((confirmed) => {
       if (confirmed && readEnvironmentScope(environmentId, AuthTerminalOperateScope)) {
         closePanelTerminal(terminalId);
       }

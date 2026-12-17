@@ -38,10 +38,13 @@ import { useStableCallback } from "./useStableCallback";
 export function useRightPanelSurfaceClose(input: {
   readonly threadRef: ScopedThreadRef | null;
   readonly terminalLabelsById: ReadonlyMap<string, string>;
+  /** The window of an undocked panel, where closing its terminals asks for confirmation. */
+  readonly panelView?: Window | undefined;
 }) {
   const m = useMessages();
   const { threadRef, terminalLabelsById } = input;
-  const view = useOwnerWindow();
+  const ownView = useOwnerWindow();
+  const view = input.panelView ?? ownView;
   const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
   const deleteThread = useAtomCommand(threadEnvironment.delete, "side chat delete");
   const canOperatePreview = useEnvironmentScope(
