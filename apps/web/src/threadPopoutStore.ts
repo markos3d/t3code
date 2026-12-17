@@ -217,14 +217,24 @@ function trackWindowButtons(child: Document, name: string): () => void {
  * into a node of their own, make nodes with the document they draw in. The pop-out's document
  * makes them with this page's document instead, and adopts them when they are inserted.
  */
-function makeNodesWithThisDocument(child: Document): void {
-  Object.defineProperties(child, {
+function makeNodesWithThisDocument(child: Window): void {
+  Object.defineProperties(child.document, {
     createElement: { value: document.createElement.bind(document) },
     createElementNS: { value: document.createElementNS.bind(document) },
     createTextNode: { value: document.createTextNode.bind(document) },
     createComment: { value: document.createComment.bind(document) },
     createDocumentFragment: { value: document.createDocumentFragment.bind(document) },
   });
+  // Libraries also ask a node's own window, which did not make these nodes. The tab bar's drag
+  // sensor then listened on this page and swallowed its next click.
+  const constructors = child as Window & typeof globalThis;
+  for (const name of ["Element", "HTMLElement", "SVGElement"] as const) {
+    const own = constructors[name];
+    Object.defineProperty(own, Symbol.hasInstance, {
+      value: (node: unknown) =>
+        Function.prototype[Symbol.hasInstance].call(own, node) || node instanceof window[name],
+    });
+  }
 }
 
 function createPopoutContainer(child: Document): HTMLElement {
@@ -288,7 +298,7 @@ export async function openThreadPopout(
     if (cancelled) return true;
     const child = window.open("about:blank", name, "popup");
     if (child === null) return false;
-    makeNodesWithThisDocument(child.document);
+    makeNodesWithThisDocument(child);
     trackPenPresses(child.document);
     const stopMirroringDocument = mirrorDocumentStyles(child.document);
     const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
